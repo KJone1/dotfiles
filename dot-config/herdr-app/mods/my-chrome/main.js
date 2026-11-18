@@ -1,0 +1,95 @@
+import { View, div, svg } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { exec, theme, run, props, window, shared, setShared, updates, layout } from "herdr";
+
+const AWAKE_PID = "caffeinate.pid";
+
+function find(node, id) {
+  if (node?.id === id) return node;
+  for (const child of node?.children ?? []) {
+    const found = find(child, id);
+    if (found) return found;
+  }
+  return null;
+}
+
+// The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
+const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+
+// To the rail (on macOS wide enough for the traffic lights), or back to the width it had.
+function toggleSidebar() {
+  const width = find(layout(), "sidebar")?.size?.px;
+  if (!narrow()) setShared("sidebar.width", width);
+  // Mods edited before the rail went by width still read the flag.
+  setShared("sidebar.collapsed", !narrow());
+  run("layout.resize", { id: "sidebar", px: narrow() ? (shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
+}
+
+export default class WorkspaceChrome extends View {
+  init(_props, cx) {
+    this.awake = null;
+    this.busy = false;
+    const saved = Number(localStorage.getItem(AWAKE_PID));
+    if (saved) this.verifyAwake(saved, cx);
+    cx.timer.every(15000, (cx) => { if (this.awake) this.verifyAwake(this.awake, cx); });
+  }
+
+  verifyAwake(pid, cx) {
+    cx.spawn(async (cx) => {
+      const r = await exec("ps", ["-p", String(pid), "-o", "command="]).catch(() => null);
+      const next = r?.code === 0 && /caffeinate/.test(r.stdout) ? pid : null;
+      if (next === this.awake) return;
+      this.awake = next;
+      if (next) localStorage.setItem(AWAKE_PID, String(next));
+      else localStorage.removeItem(AWAKE_PID);
+      cx.notify();
+    });
+  }
+
+  toggleAwake(cx) {
+    if (this.busy) return;
+    this.busy = true;
+    cx.spawn(async (cx) => {
+      try {
+        if (this.awake) {
+          await exec("kill", [String(this.awake)]);
+          this.awake = null;
+          localStorage.removeItem(AWAKE_PID);
+        } else {
+          const app = await exec("pgrep", ["-x", "Herdr"]);
+          const watch = app.code === 0 ? app.stdout.trim().split("\n")[0] : "";
+          const r = await exec("sh", watch
+            ? ["-c", 'caffeinate -id -w "$1" >/dev/null 2>&1 & echo $!', "sh", watch]
+            : ["-c", "caffeinate -id >/dev/null 2>&1 & echo $!", "sh"]);
+          const pid = Number(r.stdout.trim());
+          if (pid) {
+            this.awake = pid;
+            localStorage.setItem(AWAKE_PID, String(pid));
+          }
+        }
+      } catch {}
+      this.busy = false;
+      cx.notify();
+    });
+  }
+
+  button(id, label, action) {
+    const t = theme();
+    return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(label);
+  }
+  render() {
+    const t = theme();
+    const collapsed = narrow();
+    return h_flex().size_full().bg(t.chrome).pl(collapsed ? 6 : 14).pr(10).gap(4).items_center().text_size(13.5)
+      .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(76))
+      .when(!collapsed, el => el.child(div().flex_1()))
+      .when(!collapsed, el => el.child(this.button("search", svg("mods/workspace-chrome/search.svg").size(15), () => run("mod.open", { name: "picker" }))))
+      .when(!collapsed, el => el.child(this.button("keep-awake", svg("assets/coffee.svg").size(15).text_color(this.awake ? t.accent : t.muted), (_e, cx) => this.toggleAwake(cx))
+        .tooltip(this.awake ? "Keep awake: on" : "Keep awake")))
+      .when(!collapsed, el => el.child(this.button("settings", svg("mods/workspace-chrome/settings.svg").size(15), () => run("app.settings")).relative()
+        .when(Boolean(updates().app.ready), el => el.child(div().size(6).rounded_full().bg(t.accent).absolute().top(4).right(4)))))
+      // On the macOS rail the traffic lights fill the row; the agents list's » unfolds it.
+      .when(!(collapsed && window()?.platform === "macos"), el => el.child(this.button("sidebar-toggle", svg("mods/workspace-chrome/sidebar.svg").size(15), toggleSidebar)));
+  }
+}

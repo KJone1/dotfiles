@@ -1,0 +1,226 @@
+// Context menus (Herdr's items). Opened as a popup with
+// props { tab: "pane" | "tab" | "space" | "global", target }.
+// ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args];
+
+import { View, div, image, svg } from "gpui-kit";
+import { v_flex, h_flex } from "gpui-base";
+import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, notify, knownAgents, shared, setShared } from "herdr";
+
+const KNOWN = "new-menu.agents";
+
+// Where a space is now: its first terminal's live folder, else where it was made.
+function place(s) {
+  const tabs = new Set((s.tabs ?? []).map((c) => c.id));
+  return panes().find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
+}
+
+// A space's checkout: "main" (a repo's own), "linked" (a worktree), or null.
+async function checkout(folder, on) {
+  const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: folder, on });
+  const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: folder, on });
+  if (top.code !== 0 || common.code !== 0) return null;
+  return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
+}
+
+function items(p, git, agents = []) {
+  p = p ?? {};
+  const tg = p.target ?? {};
+  switch (p.tab) {
+    case "project": {
+      const folder = tg.folder ? { folder: tg.folder } : {};
+      const start = (a) => tg.space
+        ? ["tab.new", { space: tg.space, ...folder, ...(a ? { name: a.name, argv: a.run } : {}) }]
+        : ["space.new", { ...folder, name: tg.name, ...(a ? { argv: a.run } : {}) }];
+      return [
+        ["Terminal", ...start(null), "shell"],
+        ...agents.filter((a) => a.installed && !/antigravity/i.test(`${a.key} ${a.name}`)).map((a) => [a.name, ...start(a), a]),
+      ];
+    }
+    case "pane": {
+      // A kept sub-agent can go back under its parent, still running.
+      const all = terminals();
+      const term = all.find((t) => t.address === tg.terminal);
+      const parent = term?.parent && all.find((t) => t.address === term.parent);
+      // Once they go to the program, Shift+right-click still opens this menu.
+      const toProgram = term?.labels?.["herdr.right-click"] === "program";
+      // A terminal shown outside a tab (a layout terminal block, a window) has
+      // no pane to split, zoom or close: its pane is the block's id.
+      const inTab = panes().some((pane) => pane.pane === tg.pane);
+      return [
+        ...(inTab
+          ? [
+              ["Split right", "pane.split", { direction: "right", pane: tg.pane }],
+              ["Split down", "pane.split", { direction: "down", pane: tg.pane }],
+              ["Zoom", "pane.zoom", { pane: tg.pane }],
+            ]
+          : []),
+        ...(term
+          ? [
+              toProgram
+                ? ["Use Herdr right-click menu", "terminal.right_click", { terminal: term.address, to: "menu" }]
+                : ["Send right-clicks to pane", "terminal.right_click", { terminal: term.address, to: "program" }],
+            ]
+          : []),
+        ...(parent ? [[`Send back to ${parent.name || parent.address}`, "terminal.park", { terminal: term.address }]] : []),
+        ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
+      ];
+    }
+    case "tab":
+      return [
+        ["Rename", "tab.rename", { id: tg.id }],
+        ["Close tab", "tab.close", { id: tg.id }],
+      ];
+    case "space": {
+      const local = spaces().find((s) => s.id === tg.id)?.machine == null;
+      return [
+        ["Rename", "space.rename", { id: tg.id }],
+        ...(git ? [["Pull changes", "pull", { id: tg.id }]] : []),
+        ...(local ? [["Show history", "history", { id: tg.id }]] : []),
+        ["Close", "space.close", { id: tg.id }],
+      ];
+    }
+    default:
+      return [
+        ["New space", "space.new", {}],
+        ["Keybinds", "app.help", {}],
+        ["Theme: graphite", "app.theme", { name: "graphite" }],
+        ["Theme: ink", "app.theme", { name: "ink" }],
+        ["Theme: moss", "app.theme", { name: "moss" }],
+        ["Theme: atom one dark", "app.theme", { name: "atom-one-dark" }],
+      ];
+  }
+}
+
+function menuIcon(command) {
+  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "pull" ? "git-branch" : command === "history" ? "clock" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
+  return `mods/workspace-chrome/${name}.svg`;
+}
+
+function leadIcon(it, t) {
+  const a = it[3];
+  if (a?.icon) return a.tint ? svg(a.icon).size(14).flex_none().text_color(t.muted) : image(a.icon).size(14).flex_none();
+  return svg(a === "shell" ? "icons/shell.svg" : menuIcon(it[1])).size(14).flex_none().text_color(t.muted);
+}
+
+// The key bound to a command, for the hint on the right.
+function shortcut(name, args) {
+  // `pane.split:right` binds pane.split with { direction: "right" }.
+  const value = args && Object.values(args)[0];
+  const k = keys().find((b) => b.section === "global" && (b.action === name || b.action === `${name}:${value}`));
+  return k ? k.keys : "";
+}
+
+export default class Menu extends View {
+  init(_props, cx) {
+    this.at = 0;
+    this.git = null;
+    this.agents = [];
+    this.handle = cx.focus_handle();
+    this.handle.focus();
+    const p = props();
+    if (p?.tab === "project") {
+      this.agents = shared(KNOWN)?.[""] ?? [];
+      cx.spawn(async (cx) => {
+        try {
+          this.agents = await knownAgents({ on: null });
+          setShared(KNOWN, { ...shared(KNOWN), "": this.agents });
+        } catch {}
+        cx.notify();
+      });
+    }
+    const space = p?.tab === "space" && spaces().find((s) => s.id === p.target?.id);
+    const folder = space && place(space);
+    if (folder)
+      cx.spawn(async (cx) => {
+        this.git = await checkout(folder, space.machine).catch(() => null);
+        cx.notify();
+      });
+  }
+
+  choose(i, cx) {
+    const it = items(props(), this.git, this.agents)[i];
+    if (!it) return;
+    if (it[1] === "pull") return this.pull(it[2].id, cx);
+    if (it[1] === "history") return this.history(it[2].id);
+    closeOverlay(props()?.overlay);
+    run(it[1], it[2]);
+  }
+
+  history(id) {
+    const space = spaces().find((s) => s.id === id);
+    if (!space) return;
+    const tabs = new Set(space.tabs.map((t) => t.id));
+    const folders = [...new Set(panes().filter((p) => tabs.has(p.tab) && p.cwd).map((p) => p.cwd))];
+    closeOverlay(props()?.overlay);
+    openOverlay({
+      mod: "claude-history", kind: "dialog", width: 560, height: 520,
+      props: { name: space.name, folders: folders.length ? folders : [space.folder] },
+    });
+  }
+
+  // The menu stays open until git ends: closing it would cancel the run.
+  pull(id, cx) {
+    const space = spaces().find((s) => s.id === id);
+    if (!space || this.pulling) return;
+    this.pulling = true;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let r;
+      try {
+        r = await exec("git", ["pull", "--ff-only"], { cwd: place(space), on: space.machine, timeout: 60000 });
+      } catch (e) {
+        r = { code: 1, stdout: "", stderr: String(e?.message ?? e) };
+      }
+      const ok = r.code === 0;
+      notify({
+        title: ok ? `Pulled ${space.name}` : `Pull failed: ${space.name}`,
+        body: (ok ? r.stdout : r.stderr || r.stdout).trim().slice(-300),
+        level: ok ? "success" : "error",
+      });
+      closeOverlay(props()?.overlay);
+    });
+  }
+
+  render(cx) {
+    const t = theme();
+    const list = items(props(), this.git, this.agents);
+    return v_flex()
+      .id("menu")
+      .track_focus(this.handle)
+      .w_full()
+      .min_h(0)
+      .p(5)
+      .bg(t.popover)
+      .text_size(12.8)
+      .on_key_down((e, cx) => {
+        if (e.key === "down") this.at = (this.at + 1) % list.length;
+        else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
+        else if (e.key === "enter") this.choose(this.at, cx);
+        else if (e.key === "escape") closeOverlay(props().overlay);
+        else return;
+        cx.notify();
+      })
+      .children(
+        list.map((it, i) =>
+          v_flex()
+            .when(props()?.tab === "project" && i === 1, el => el.pt(6))
+            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .child(h_flex()
+            .id(`mi-${i}`)
+            .h(31)
+            .px(8)
+            .gap(9)
+            .rounded(7)
+            .items_center()
+            .justify_between()
+            .text_color(t.foreground)
+            .when(i === this.at, (el) => el.bg(t.selected))
+            .hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => this.choose(i, cx))
+            .child(leadIcon(it, t))
+            .child(div().flex_1().child(it[1] === "pull" && this.pulling ? "Pulling..." : it[0]))
+            .child(div().text_size(11).text_color(t.dim).child(props()?.tab === "project" ? "" : shortcut(it[1], it[2])))),
+        ),
+      );
+  }
+}
