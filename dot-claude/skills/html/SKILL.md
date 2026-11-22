@@ -19,6 +19,10 @@ You make components interactive and reactive, so the user understands the idea b
 If adding extra details is necessary, you do it in a click-to-open pop-up on a card or a diagram, so it does not clutter the view.
 </presentation>
 
+<design>
+Use a print + light Bauhaus design.
+</design>
+
 <workflow>
 1. Run `cp ~/.claude/skills/html/resources/template.html ~/plans/<slug>.html`.
 2. Update `~/plans/<slug>.html` in place with your content. Put each topic in its own tab, small and targeted, so it is digestible on its own.
