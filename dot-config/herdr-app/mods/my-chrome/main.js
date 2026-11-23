@@ -1,8 +1,9 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { exec, theme, run, props, window, shared, setShared, updates, layout } from "herdr";
+import { exec, theme, run, props, window, shared, setShared, updates, layout, settings, readTextFile, writeTextFile } from "herdr";
 
 const AWAKE_PID = "caffeinate.pid";
+const SETTINGS = "$HOME/.config/herdr-app/settings.json";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -73,6 +74,22 @@ export default class WorkspaceChrome extends View {
     });
   }
 
+  toggleDark() {
+    if (this.flipping) return;
+    this.flipping = true;
+    const dark = Boolean(settings().dark);
+    (async () => {
+      try {
+        const path = (await exec("sh", ["-c", `readlink -f "${SETTINGS}"`])).stdout.trim();
+        const text = await readTextFile(path);
+        const next = { ...JSON.parse(text), appearance: dark ? "light" : "dark" };
+        await writeTextFile(path, JSON.stringify(next, null, 2) + "\n", text);
+        await exec("sh", ["-c", `touch -h "${SETTINGS}"`]);
+      } catch {}
+      this.flipping = false;
+    })();
+  }
+
   button(id, label, action) {
     const t = theme();
     return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
@@ -87,6 +104,8 @@ export default class WorkspaceChrome extends View {
       .when(!collapsed, el => el.child(this.button("search", svg("mods/workspace-chrome/search.svg").size(15), () => run("mod.open", { name: "picker" }))))
       .when(!collapsed, el => el.child(this.button("keep-awake", svg("assets/coffee.svg").size(15).text_color(this.awake ? t.accent : t.muted), (_e, cx) => this.toggleAwake(cx))
         .tooltip(this.awake ? "Keep awake: on" : "Keep awake")))
+      .when(!collapsed, el => el.child(this.button("dark-mode", svg(settings().dark ? "assets/sun.svg" : "assets/moon.svg").size(15), () => this.toggleDark())
+        .tooltip(settings().dark ? "Light mode" : "Dark mode")))
       .when(!collapsed, el => el.child(this.button("settings", svg("mods/workspace-chrome/settings.svg").size(15), () => run("app.settings")).relative()
         .when(Boolean(updates().app.ready), el => el.child(div().size(6).rounded_full().bg(t.accent).absolute().top(4).right(4)))))
       // On the macOS rail the traffic lights fill the row; the agents list's » unfolds it.
