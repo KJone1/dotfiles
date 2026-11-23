@@ -94,8 +94,8 @@
   ],
   "background": "canvas",
   "terminal_padding": [
-    14,
-    12
+    16,
+    28
   ],
   "divider": {
     "width": 1,
