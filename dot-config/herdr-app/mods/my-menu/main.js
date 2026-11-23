@@ -115,6 +115,8 @@ function shortcut(name, args) {
 export default class Menu extends View {
   init(_props, cx) {
     this.at = 0;
+    this.hovered = null;
+    this.keyed = false;
     this.git = null;
     this.agents = [];
     this.handle = cx.focus_handle();
@@ -197,10 +199,15 @@ export default class Menu extends View {
       .track_focus(this.handle)
       .w_full()
       .min_h(0)
-      .p(5)
+      .p(4)
+      .rounded(8)
+      .border_1()
+      .border_color(t.border)
+      .shadow_md()
       .bg(t.popover)
-      .text_size(12.8)
+      .text_size(13)
       .on_key_down((e, cx) => {
+        if (e.key === "down" || e.key === "up") this.keyed = true;
         if (e.key === "down") this.at = (this.at + 1) % list.length;
         else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
         else if (e.key === "enter") this.choose(this.at, cx);
@@ -212,19 +219,21 @@ export default class Menu extends View {
         list.map((it, i) =>
           v_flex()
             .when(props()?.tab === "project" && i === 1, el => el.pt(6))
-            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.child(div().mx(7).my(4).h(1).bg(t.border)))
+            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.pt(6))
             .child(h_flex()
             .id(`mi-${i}`)
-            .h(31)
+            .relative()
+            .h(26)
             .px(8)
             .gap(9)
-            .rounded(7)
+            .rounded(6)
             .items_center()
             .justify_between()
             .text_color(t.foreground)
-            .when(i === this.at, (el) => el.bg(t.selected))
-            .hover((s) => s.bg(t.hover))
+            .on_hover((on, cx) => { this.keyed = false; if (on) this.hovered = i; else if (this.hovered === i) this.hovered = null; cx.notify(); })
             .on_click((_e, cx) => this.choose(i, cx))
+            .child(div().absolute().top(0).left(0).right(0).bottom(0).rounded(6).bg(t.selected)
+              .opacity(i === this.hovered || (this.keyed && i === this.at) ? 1 : 0).transition("opacity", { duration: 120, easing: "ease-out" }))
             .child(leadIcon(it, t))
             .child(div().flex_1().child(it[1] === "pull" && this.pulling ? "Pulling..." : it[0]))
             .child(div().text_size(11).text_color(t.dim).child(props()?.tab === "project" ? "" : shortcut(it[1], it[2])))),
