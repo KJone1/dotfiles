@@ -65,6 +65,8 @@ function items(p, git, agents = []) {
         ...(inTab ? [["Close pane", "pane.close", { pane: tg.pane }]] : []),
       ];
     }
+    case "closed-project":
+      return [["Remove project", "project.remove", { folder: tg.folder }]];
     case "tab":
       return [
         ["Rename", "tab.rename", { id: tg.id }],
@@ -76,7 +78,7 @@ function items(p, git, agents = []) {
         ["Rename", "space.rename", { id: tg.id }],
         ...(git ? [["Pull changes", "pull", { id: tg.id }]] : []),
         ...(local ? [["Show history", "history", { id: tg.id }]] : []),
-        ["Close", "space.close", { id: tg.id }],
+        ["Close space", "space.close", { id: tg.id }],
       ];
     }
     default:
@@ -92,7 +94,7 @@ function items(p, git, agents = []) {
 }
 
 function menuIcon(command) {
-  const name = command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "pull" ? "git-branch" : command === "history" ? "clock" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
+  const name = command.endsWith(".close") || command === "project.remove" ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "pull" ? "git-branch" : command === "history" ? "clock" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -142,6 +144,12 @@ export default class Menu extends View {
     if (!it) return;
     if (it[1] === "pull") return this.pull(it[2].id, cx);
     if (it[1] === "history") return this.history(it[2].id);
+    if (it[1] === "project.remove") {
+      closeOverlay(props()?.overlay);
+      setShared("projects.remove", it[2].folder);
+      run("my-spaces.remove");
+      return;
+    }
     closeOverlay(props()?.overlay);
     run(it[1], it[2]);
   }

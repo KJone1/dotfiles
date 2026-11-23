@@ -6,13 +6,14 @@
 import * as fs from "fs/promises";
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { agents, terminals, focused, setAgentOrder, spaces, machines, panes, run, openOverlay, exec, hc, home, theme, shared, setShared, watchFolder, window, layout, pickFolder, writeTextFile, notify } from "herdr";
+import { agents, terminals, focused, setAgentOrder, spaces, machines, panes, run, openOverlay, exec, hc, home, theme, shared, setShared, watchFolder, window, layout, pickFolder, writeTextFile, notify, nextCommand } from "herdr";
 
 const PROJECTS_FILE = ".config/herdr-app/projects.json";
 const trimmed = (path) => (path.length > 1 ? path.replace(/\/+$/, "") : path);
+const expand = (folder) => trimmed(folder.replace(/^~(?=\/|$)/, home()));
 const parseProjects = (data) => (Array.isArray(data?.projects) ? data.projects : [])
   .filter((p) => typeof p?.name === "string" && typeof p?.folder === "string")
-  .map((p) => ({ name: p.name, folder: trimmed(p.folder.replace(/^~(?=\/|$)/, home())) }));
+  .map((p) => ({ name: p.name, folder: expand(p.folder) }));
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -101,15 +102,22 @@ function leadPanes(all) {
   return leads;
 }
 
-function label(tab, lead) {
-  const prog = lead?.program?.name;
-  const base = tab.named ? tab.name : prog ?? "Terminal";
-  if (!lead?.program?.agent) return base;
+function liveTitle(lead) {
+  if (!lead?.program?.agent) return null;
+  const prog = lead.program.name;
   const live = clean(lead.title);
   const path = /^[~/]|^[A-Za-z]:\\/.test((lead.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
   const telling = live && live !== lead.terminal && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program.key;
-  return (tab.name === prog || !tab.named) && telling ? live : base;
+  return telling ? live : null;
 }
+
+function label(tab, lead) {
+  const prog = lead?.program?.name;
+  const base = tab.named ? tab.name : prog ?? "Terminal";
+  return ((tab.name === prog || !tab.named) && liveTitle(lead)) || base;
+}
+
+const paneLabel = (pane) => pane.name || liveTitle(pane) || pane.program?.name || "Terminal";
 
 function programIcon(p, size, color) {
   if (!p?.icon) return null;
@@ -135,6 +143,16 @@ function foldControl(id, statuses, count, open, onToggle, t) {
       .when(Boolean(top) && top !== "idle", (el) => el.child(stateMark(t, top)))
       .child(div().child(String(count))))
     .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none());
+}
+
+function stem(guide, last, t) {
+  const mid = AGENT_ROW / 2;
+  return [
+    div().absolute().left(guide).top(-GUIDE_OVERLAP).w(1).bg(t.input)
+      .when(last, (el) => el.h(mid + GUIDE_OVERLAP))
+      .when(!last, (el) => el.bottom(0)),
+    div().absolute().left(guide).top(mid).w(ELBOW_W).h(1).bg(t.input),
+  ];
 }
 
 export default class Spaces extends View {
@@ -172,6 +190,14 @@ export default class Spaces extends View {
     this.hoverSpace = null;
     this.hoverGear = null;
     this.loadProjects(cx);
+    cx.spawn(async (cx) => {
+      for (;;) {
+        if ((await nextCommand()) !== "remove") continue;
+        const folder = shared("projects.remove");
+        setShared("projects.remove", null);
+        if (typeof folder === "string") await this.removeProject(folder, cx);
+      }
+    });
     this.refreshMachines(cx);
     cx.timer.every(15000, cx => this.refreshMachines(cx));
     cx.timer.every(60000, cx => this.loadProjects(cx));
@@ -552,6 +578,29 @@ export default class Spaces extends View {
     });
   }
 
+  async removeProject(folder, cx) {
+    const path = `${home()}/${PROJECTS_FILE}`;
+    const text = await fs.readFile(path, "utf8").catch(() => null);
+    if (!text) return;
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      notify({ title: "projects.json is not valid JSON", body: "Fix the file, then remove the project again.", level: "error" });
+      return;
+    }
+    const list = Array.isArray(data.projects) ? data.projects : [];
+    const next = { ...data, projects: list.filter((p) => typeof p?.folder !== "string" || expand(p.folder) !== folder) };
+    try {
+      await writeTextFile(path, `${JSON.stringify(next, null, 2)}\n`, text);
+    } catch (e) {
+      notify({ title: "Could not save projects.json", body: String(e?.message ?? e), level: "error" });
+      return;
+    }
+    this.projects = parseProjects(next);
+    cx.notify();
+  }
+
   closedProjects() {
     const open = new Set(spaces().filter((s) => s.machine == null).map((s) => this.places.get(s.id)));
     return this.projects.filter((p) => !open.has(p.folder));
@@ -587,6 +636,7 @@ export default class Spaces extends View {
       .gap(9)
       .hover(s => s.bg(t.hover))
       .on_hover((on, cx) => this.hovering(id, cx, on))
+      .on_mouse_down("right", () => openOverlay({ mod: "my-menu", kind: "popup", width: 200, height: 60, props: { tab: "closed-project", target: { folder: p.folder } } }))
       .child(h_flex().size(18).flex_none().rounded(5).border_1().border_color(t.dim).items_center().justify_center().text_size(10.5).font_bold().text_color(t.dim).child([...p.name][0]?.toUpperCase() ?? "?"))
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(p.name))
       .when(this.hoverSpace === id, el => el.child(this.plus(`plus-${id}`, t, { folder: p.folder, name: p.name })));
@@ -622,7 +672,11 @@ export default class Spaces extends View {
     this.byProject = new Map(sp.map((s) => [s.id, (s.tabs ?? []).map((tab) => {
       const lead = leads.get(tab.id);
       const members = list.filter((a) => a.tab === tab.id && !nested.has(a.address));
-      return { tab, name: label(tab, lead), program: lead?.program, agents: members, subs: members.flatMap((a) => this.kids.get(a.address) ?? []) };
+      const rows = ps.filter((p) => p.tab === tab.id && p.terminal && !nested.has(p.terminal)).map((pane) => {
+        const agent = members.find((a) => a.pane === pane.pane);
+        return { pane, subs: agent ? this.kids.get(agent.address) ?? [] : [] };
+      });
+      return { tab, name: label(tab, lead), program: lead?.program, agents: members, subs: members.flatMap((a) => this.kids.get(a.address) ?? []), rows };
     })]));
   }
 
@@ -655,7 +709,50 @@ export default class Spaces extends View {
     openOverlay({ mod: "my-menu", kind: "popup", width: 200, height: 90, props: { tab: "tab", target: { id: tab.id, space: w.id } } });
   }
 
+  paneRow(w, r, indent, here, t) {
+    const p = r.pane;
+    const id = `pane-${p.pane}`;
+    const key = `pane:${p.pane}`;
+    const open = !this.closed.has(key);
+    const pic = programIcon(p.program, 16, t.foreground);
+    const lit = (here && p.focused) || p.status === "blocked";
+    const name = paneLabel(p);
+    const row = h_flex()
+      .id(id)
+      .relative()
+      .pl(indent)
+      .pr(8)
+      .h(AGENT_ROW)
+      .flex_none()
+      .rounded(8)
+      .items_center()
+      .gap(9)
+      .when(p.status === "blocked" && !here, (el) => el.bg(t.blocked + "14"))
+      .cursor_pointer()
+      .on_hover((h, cx) => this.hovering(id, cx, h))
+      .on_click(() => {
+        if (!w.active) run("space.select", { id: w.id });
+        run("pane.focus", { pane: p.pane });
+      })
+      .when(Boolean(pic), (el) => el.child(pic))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(this.hoverSpace === id ? t.accent : lit ? t.foreground : t.muted).child(p.zoomed ? `${name} Z` : name))
+      .when(r.subs.length > 0, (el) => el.child(foldControl(key, r.subs.map((s) => kidStatus(s.t, this.listed)), r.subs.length, open, (cx) => this.toggle(key, cx), t)))
+      .child(stateMark(t, p.status));
+    return v_flex().flex_none().child(row).children(open ? r.subs.map((s) => this.kidRow(t, s, indent)) : []);
+  }
+
+  paneGroup(w, item, guide, last, t) {
+    const indent = guide + ELBOW_W + 13;
+    const here = w.active && item.tab.active;
+    const edge = (AGENT_ROW - 16) / 2;
+    return v_flex().relative().flex_none()
+      .children(item.rows.map((r) => this.paneRow(w, r, indent, here, t)))
+      .when(here, (el) => el.child(div().absolute().left(guide + ELBOW_W + 5).top(edge).bottom(edge).w(2).rounded(1).bg(t.accent)))
+      .children(stem(guide, last, t));
+  }
+
   tabRow(w, item, guide, last, t) {
+    if (item.rows.length > 1) return this.paneGroup(w, item, guide, last, t);
     const { tab, subs } = item;
     const indent = guide + ELBOW_W + 13;
     const pic = programIcon(item.program, 16, t.foreground);
@@ -694,14 +791,10 @@ export default class Spaces extends View {
       .when(subs.length > 0, (el) => el.child(foldControl(key, subs.map((s) => kidStatus(s.t, this.listed)), subs.length, open, (cx) => this.toggle(key, cx), t)))
       .child(stateMark(t, tab.status))
       .when(here, (el) => el.child(div().absolute().left(guide + ELBOW_W + 5).top((AGENT_ROW - 16) / 2).w(2).h(16).rounded(1).bg(t.accent)));
-    const mid = AGENT_ROW / 2;
     return v_flex().relative().flex_none()
       .child(row)
       .children(open ? subs.map((s) => this.kidRow(t, s, indent)) : [])
-      .child(div().absolute().left(guide).top(-GUIDE_OVERLAP).w(1).bg(t.input)
-        .when(last, (el) => el.h(mid + GUIDE_OVERLAP))
-        .when(!last, (el) => el.bottom(0)))
-      .child(div().absolute().left(guide).top(mid).w(ELBOW_W).h(1).bg(t.input));
+      .children(stem(guide, last, t));
   }
 
   // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or
