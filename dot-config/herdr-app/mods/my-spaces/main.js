@@ -132,6 +132,11 @@ function stateMark(t, status) {
   return div().size(7).mx(3).flex_none().rounded(4).bg(status === "done" ? t.done : t.dim + "00");
 }
 
+function leadMark(t, status, pic, size) {
+  const shown = status === "working" || status === "blocked" || status === "done" ? stateMark(t, status) : pic;
+  return shown ? h_flex().w(size).flex_none().justify_center().child(shown) : null;
+}
+
 function foldControl(id, statuses, count, open, onToggle, t) {
   const top = mostUrgent(statuses);
   return h_flex().id(`fold-${id}`).flex_none().h(20).px(3).gap(4).items_center().rounded(6)
@@ -682,7 +687,7 @@ export default class Spaces extends View {
 
   kidRow(t, s, indent) {
     const k = s.t;
-    const pic = programIcon(k.program, 14, t.foreground);
+    const lead = leadMark(t, kidStatus(k, this.listed), programIcon(k.program, 14, t.foreground), 14);
     const on = k.address === this.focusedAgent;
     return h_flex()
       .id(`sub-${k.address}`)
@@ -699,9 +704,8 @@ export default class Spaces extends View {
       .children(s.lines.map((l) => div().self_start().mt(-4).w(9).h(17).mr(12).flex_none()
         .when(Boolean(l), (el) => el.border_l(1).border_color(t.input))
         .when(l === "\u2514" || l === "\u251c", (el) => el.border_b(1))))
-      .when(Boolean(pic), (el) => el.child(div().mr(8).child(pic)))
+      .when(Boolean(lead), (el) => el.child(div().mr(8).child(lead)))
       .child(div().flex_1().truncate().text_color(this.hoverSpace === `sub-${k.address}` ? t.accent : on ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address))
-      .child(stateMark(t, kidStatus(k, this.listed)))
       .when(on, (el) => el.child(div().absolute().left(indent + 24 + 21 * s.lines.length - 8).top(6).w(2).h(14).rounded(1).bg(t.accent)));
   }
 
@@ -714,7 +718,7 @@ export default class Spaces extends View {
     const id = `pane-${p.pane}`;
     const key = `pane:${p.pane}`;
     const open = !this.closed.has(key);
-    const pic = programIcon(p.program, 16, t.foreground);
+    const lead = leadMark(t, p.status, programIcon(p.program, 16, t.foreground), 16);
     const lit = (here && p.focused) || p.status === "blocked";
     const name = paneLabel(p);
     const row = h_flex()
@@ -734,10 +738,9 @@ export default class Spaces extends View {
         if (!w.active) run("space.select", { id: w.id });
         run("pane.focus", { pane: p.pane });
       })
-      .when(Boolean(pic), (el) => el.child(pic))
+      .when(Boolean(lead), (el) => el.child(lead))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(this.hoverSpace === id ? t.accent : lit ? t.foreground : t.muted).child(p.zoomed ? `${name} Z` : name))
-      .when(r.subs.length > 0, (el) => el.child(foldControl(key, r.subs.map((s) => kidStatus(s.t, this.listed)), r.subs.length, open, (cx) => this.toggle(key, cx), t)))
-      .child(stateMark(t, p.status));
+      .when(r.subs.length > 0, (el) => el.child(foldControl(key, r.subs.map((s) => kidStatus(s.t, this.listed)), r.subs.length, open, (cx) => this.toggle(key, cx), t)));
     return v_flex().flex_none().child(row).children(open ? r.subs.map((s) => this.kidRow(t, s, indent)) : []);
   }
 
@@ -755,7 +758,7 @@ export default class Spaces extends View {
     if (item.rows.length > 1) return this.paneGroup(w, item, guide, last, t);
     const { tab, subs } = item;
     const indent = guide + ELBOW_W + 13;
-    const pic = programIcon(item.program, 16, t.foreground);
+    const lead = leadMark(t, tab.status, programIcon(item.program, 16, t.foreground), 16);
     const id = `tab-${tab.id}`;
     const key = `tab:${tab.id}`;
     const open = !this.closed.has(key);
@@ -780,16 +783,15 @@ export default class Spaces extends View {
         if (!w.active) run("space.select", { id: w.id });
         run("tab.select", { id: tab.id });
       })
-      .when(Boolean(pic), (el) => el.child(pic))
+      .when(Boolean(lead), (el) => el.child(lead))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(this.hoverSpace === id ? t.accent : lit ? t.foreground : t.muted).child(tab.zoomed ? `${item.name} Z` : item.name))
+      .when(subs.length > 0, (el) => el.child(foldControl(key, subs.map((s) => kidStatus(s.t, this.listed)), subs.length, open, (cx) => this.toggle(key, cx), t)))
       .when(this.hoverSpace === id, (el) => el.child(div().id(`gear-${tab.id}`).size(18).flex_none().rounded(5).flex().items_center().justify_center()
         .tooltip("Tab menu")
         .on_hover((h, cx) => { if (h ? this.hoverGear !== tab.id : this.hoverGear === tab.id) { this.hoverGear = h ? tab.id : null; cx.notify(); } })
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_mouse_up("left", (_e, cx) => { cx.stop_propagation(); this.tabMenu(w, tab); })
         .child(svg("mods/workspace-chrome/settings.svg").size(13).text_color(this.hoverGear === tab.id ? t.foreground : t.dim))))
-      .when(subs.length > 0, (el) => el.child(foldControl(key, subs.map((s) => kidStatus(s.t, this.listed)), subs.length, open, (cx) => this.toggle(key, cx), t)))
-      .child(stateMark(t, tab.status))
       .when(here, (el) => el.child(div().absolute().left(guide + ELBOW_W + 5).top((AGENT_ROW - 16) / 2).w(2).h(16).rounded(1).bg(t.accent)));
     return v_flex().relative().flex_none()
       .child(row)
