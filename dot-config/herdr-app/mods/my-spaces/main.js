@@ -405,7 +405,7 @@ export default class Spaces extends View {
 
   menu(w) {
     // A popup is as tall as its items; height is only the most.
-    openOverlay({ mod: "my-menu", kind: "popup", width: 200, height: 150, props: { tab: "space", target: { id: w.id } } });
+    openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 200, height: 150, props: { tab: "space", target: { id: w.id } } });
   }
 
   orderingDue(now) {
@@ -625,7 +625,7 @@ export default class Spaces extends View {
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_mouse_up("left", (_e, cx) => {
         cx.stop_propagation();
-        openOverlay({ mod: "my-menu", kind: "popup", width: 220, height: 300, props: { tab: "project", target } });
+        openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 220, height: 300, props: { tab: "project", target } });
       })
       .child(svg("mods/workspace-chrome/plus.svg").size(13));
   }
@@ -642,7 +642,7 @@ export default class Spaces extends View {
       .gap(9)
       .hover(s => s.bg(t.hover))
       .on_hover((on, cx) => this.hovering(id, cx, on))
-      .on_mouse_down("right", () => openOverlay({ mod: "my-menu", kind: "popup", width: 200, height: 60, props: { tab: "closed-project", target: { folder: p.folder } } }))
+      .on_mouse_down("right", () => openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 200, height: 60, props: { tab: "closed-project", target: { folder: p.folder } } }))
       .child(h_flex().size(18).flex_none().rounded(5).border_1().border_color(t.dim).items_center().justify_center().text_size(10.5).font_bold().text_color(t.dim).child([...p.name][0]?.toUpperCase() ?? "?"))
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(p.name))
       .when(this.hoverSpace === id, el => el.child(this.plus(`plus-${id}`, t, { folder: p.folder, name: p.name })));
@@ -711,7 +711,7 @@ export default class Spaces extends View {
   }
 
   tabMenu(w, tab) {
-    openOverlay({ mod: "my-menu", kind: "popup", width: 200, height: 90, props: { tab: "tab", target: { id: tab.id, space: w.id } } });
+    openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 200, height: 90, props: { tab: "tab", target: { id: tab.id, space: w.id } } });
   }
 
   paneRow(w, r, indent, here, t) {
