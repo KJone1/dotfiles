@@ -1,6 +1,6 @@
 // Workspace spaces: stable colored avatars, worktrees under their checkout,
 // grouped by machine when more than one is known. After a space's name, the repo
-// its first terminal is in now, only where unusual: branch, ahead/behind. A space's tabs are nested under it, foldable, with a red
+// its first terminal is in now, only where unusual: branch. A space's tabs are nested under it, foldable, with a red
 // mark on one that needs you. Click to switch, right-click for its menu, drag to reorder.
 
 import * as fs from "fs/promises";
@@ -163,7 +163,7 @@ function stem(guide, last, t) {
 
 export default class Spaces extends View {
   init(_props, cx) {
-    this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
+    this.git = {}; // where() -> { name, branch, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
     this.pending = new Set(); // where()s to look at next
@@ -264,7 +264,7 @@ export default class Spaces extends View {
     return due;
   }
 
-  // `key` and the other places in its repo (a commit there moves their ahead/behind).
+  // `key` and the other places in its repo.
   sameRepo(key, keys) {
     const repo = this.git[key]?.repo;
     return [key, ...(repo ? [...keys].filter((k) => this.git[k]?.repo === repo) : [])];
@@ -343,7 +343,7 @@ export default class Spaces extends View {
     });
   }
 
-  // One place's git: branch, ahead/behind, its repo.
+  // One place's git: branch, its repo.
   async check(key, cx) {
     const [on, cwd] = JSON.parse(key);
     this.checked[key] = Date.now();
@@ -365,13 +365,9 @@ export default class Spaces extends View {
       }
       // The repo's own .git folder names it; a worktree's top differs from it.
       const top = r.stdout.replace(/\n$/, ""), repo = common.stdout.replace(/\n$/, "");
-      const [branch, counts] = await both(
-        exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd, on }),
-        exec("git", ["rev-list", "--left-right", "--count", "HEAD...@{upstream}"], { cwd, on }),
-      );
+      const branch = await exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd, on });
       const name = repo.endsWith("/.git") ? base(repo.slice(0, -5)) : base(repo).replace(/\.git$/, "");
-      const [ahead, behind] = counts.code === 0 ? counts.stdout.trim().split(/\s+/).map(Number) : [0, 0];
-      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", ahead, behind, repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
+      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
       this.git[key] = info;
       if (!on) this.watch(repo, cx);
     } catch {
@@ -669,6 +665,7 @@ export default class Spaces extends View {
     const list = agents();
     const all = terminals();
     this.focusedAgent = focused()?.agent;
+    this.multi = list.length > 1;
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     this.kids = new Map(list.map((a) => [a.address, this.tree(all, a.address)]));
     const nested = new Set([...this.kids.values()].flatMap((subs) => subs.map((s) => s.t.address)));
@@ -707,7 +704,7 @@ export default class Spaces extends View {
         .when(l === "\u2514" || l === "\u251c", (el) => el.border_b(1))))
       .when(Boolean(lead), (el) => el.child(div().mr(8).child(lead)))
       .child(div().flex_1().truncate().text_color(this.hoverSpace === `sub-${k.address}` ? t.accent : on ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address))
-      .when(on, (el) => el.child(div().absolute().left(indent + 24 + 21 * s.lines.length - 8).top(6).w(2).h(14).rounded(1).bg(t.accent)));
+      .when(on && this.multi, (el) => el.child(div().absolute().left(indent + 24 + 21 * s.lines.length - 8).top(6).w(2).h(14).rounded(1).bg(t.accent)));
   }
 
   tabMenu(w, tab) {
@@ -751,7 +748,7 @@ export default class Spaces extends View {
     const edge = (AGENT_ROW - 16) / 2;
     return v_flex().relative().flex_none()
       .children(item.rows.map((r) => this.paneRow(w, r, indent, here, t)))
-      .when(here, (el) => el.child(div().absolute().left(guide + ELBOW_W + 5).top(edge).bottom(edge).w(2).rounded(1).bg(t.accent)))
+      .when(here && this.multi, (el) => el.child(div().absolute().left(guide + ELBOW_W + 5).top(edge).bottom(edge).w(2).rounded(1).bg(t.accent)))
       .children(stem(guide, last, t));
   }
 
@@ -793,14 +790,14 @@ export default class Spaces extends View {
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_mouse_up("left", (_e, cx) => { cx.stop_propagation(); this.tabMenu(w, tab); })
         .child(svg("mods/workspace-chrome/settings.svg").size(13).text_color(this.hoverGear === tab.id ? t.foreground : t.dim))))
-      .when(here, (el) => el.child(div().absolute().left(guide + ELBOW_W + 5).top((AGENT_ROW - 16) / 2).w(2).h(16).rounded(1).bg(t.accent)));
+      .when(here && this.multi, (el) => el.child(div().absolute().left(guide + ELBOW_W + 5).top((AGENT_ROW - 16) / 2).w(2).h(16).rounded(1).bg(t.accent)));
     return v_flex().relative().flex_none()
       .child(row)
       .children(open ? subs.map((s) => this.kidRow(t, s, indent)) : [])
       .children(stem(guide, last, t));
   }
 
-  // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or
+  // Only what's unusual, after the name: "herdr \u00b7 spike". The repo or
   // branch goes when the name already says it (a worktree is named after its branch),
   // and master/main go: nearly every space is on one. When the row is full, it
   // and the name both start from their text's width and give way in proportion.
@@ -818,9 +815,7 @@ export default class Spaces extends View {
       .items_center()
       .text_size(11.5)
       .text_color(t.dim)
-      .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().child(where)))
-      .when(g.ahead > 0, (el) => el.child(div().flex_none().text_color(t.ansi2).child(`\u2191${g.ahead}`)))
-      .when(g.behind > 0, (el) => el.child(div().flex_none().text_color(t.ansi1).child(`\u2193${g.behind}`)));
+      .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().child(where)));
   }
 
   row({ w, i, g, tree }, t) {
