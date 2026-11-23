@@ -203,7 +203,6 @@ export default class Menu extends View {
       .rounded(8)
       .border_1()
       .border_color(t.border)
-      .shadow_md()
       .bg(t.popover)
       .text_size(13)
       .on_key_down((e, cx) => {
