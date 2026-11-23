@@ -129,7 +129,8 @@ function stateMark(t, status) {
   if (status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
   if (status === "blocked") return div().size(14).flex_none().rounded_full().bg(t.blocked)
     .text_size(10).font_bold().text_color(t.chrome).flex().items_center().justify_center().child("!");
-  return div().size(7).mx(3).flex_none().rounded(4).bg(status === "done" ? t.done : t.dim + "00");
+  if (status === "done") return svg("assets/check.svg").size(12).mx(1).flex_none().text_color(t.done);
+  return div().size(7).mx(3).flex_none().rounded(4).bg(t.dim + "00");
 }
 
 function leadMark(t, status, pic, size) {
