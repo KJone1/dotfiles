@@ -1,7 +1,7 @@
 // A text prompt. Enter saves, Esc cancels.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { run, props, closeOverlay, theme } from "herdr";
+import { run, hc, props, closeOverlay, theme } from "herdr";
 
 export default class Prompt extends View {
   init(_props, cx) {
@@ -21,6 +21,7 @@ export default class Prompt extends View {
   submit() {
     const p = props();
     closeOverlay(p.overlay);
+    if (p.label) return hc(["label", p.label.terminal, `${p.label.key}=${this.text.trim()}`]);
     run(p.command.name, { ...(p.command.args ?? {}), name: this.text });
   }
 

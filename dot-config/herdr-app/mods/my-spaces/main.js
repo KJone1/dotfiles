@@ -710,8 +710,10 @@ export default class Spaces extends View {
     const k = s.t;
     const lead = leadMark(t, kidStatus(k, this.listed), programIcon(k.program, 14, t.foreground), 14);
     const on = k.address === this.focusedAgent;
+    const id = `sub-${k.address}`;
+    const menu = () => this.subMenu(k);
     return h_flex()
-      .id(`sub-${k.address}`)
+      .id(id)
       .pl(indent + 25 + 22 * (s.depth - 1))
       .pr(8)
       .rounded(8)
@@ -719,10 +721,16 @@ export default class Spaces extends View {
       .flex_none()
       .items_center()
       .text_size(12.5)
-      .on_hover((h, cx) => this.hovering(`sub-${k.address}`, cx, h))
-      .on_click(() => run(this.listed.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }))
+      .on_hover((h, cx) => { if (!h) this.hoverGear = null; this.hovering(id, cx, h); })
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); menu(); })
+      .on_click(() => this.listed.has(k.address) ? run("pane.focus", { terminal: k.address }) : openOverlay({ kind: "dialog", frame: "none", width: 0.9, height: 0.9, layout: { type: "column", radius: 18, background: "canvas", padding: 8, children: [{ type: "column", radius: 10, background: "background", border: { width: 1, color: "border" }, padding: 6, children: [{ type: "block", content: { terminal: k.address } }] }] } }))
       .when(Boolean(lead), (el) => el.child(div().mr(8).child(lead)))
-      .child(div().flex_1().truncate().text_color(this.hoverSpace === `sub-${k.address}` ? t.accent : on ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address));
+      .child(div().flex_1().min_w(0).truncate().text_color(this.hoverSpace === id ? t.accent : on ? t.foreground : t.muted).child(k.labels?.alias || k.name || k.template || k.program?.name || k.address))
+      .when(this.hoverSpace === id, (el) => el.child(this.gear(k.address, "Sub-agent menu", menu, t)));
+  }
+
+  subMenu(k) {
+    openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 200, height: 90, props: { tab: "sub-agent", target: { terminal: k.address } } });
   }
 
   tabMenu(w, tab) {

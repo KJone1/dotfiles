@@ -73,10 +73,15 @@ function items(p, git, agents = []) {
         ["Rename pane", "pane.rename", { pane: tg.pane }],
         ["Close pane", "pane.close", { pane: tg.pane }],
       ];
+    case "sub-agent":
+      return [
+        ["Rename", "terminal.alias", { terminal: tg.terminal }],
+        ["Close", "terminal.kill", { terminal: tg.terminal }],
+      ];
     case "tab":
       return [
         ["Rename tab", "tab.rename", { id: tg.id }],
-        ["Close tab", "tab.close", { id: tg.id }],
+        ["Close tab", "tab.close", { id: tg.id, confirmed: true }],
       ];
     case "space": {
       const local = spaces().find((s) => s.id === tg.id)?.machine == null;
@@ -84,7 +89,6 @@ function items(p, git, agents = []) {
         ["Rename", "space.rename", { id: tg.id }],
         ...(git ? [["Pull changes", "pull", { id: tg.id }]] : []),
         ...(local ? [["Show history", "history", { id: tg.id }]] : []),
-        ["Close space", "space.close", { id: tg.id }],
       ];
     }
     default:
@@ -100,7 +104,7 @@ function items(p, git, agents = []) {
 }
 
 function menuIcon(command) {
-  const name = command.endsWith(".close") || command === "project.remove" ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "pull" ? "git-branch" : command === "history" ? "clock" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
+  const name = command.endsWith(".close") || command === "project.remove" || command === "terminal.kill" ? "x" : command.endsWith(".rename") || command === "terminal.alias" ? "square-pen" : command.endsWith(".new") ? "plus" : command === "pull" ? "git-branch" : command === "history" ? "clock" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -160,6 +164,7 @@ export default class Menu extends View {
     }
     if (it[1] === "tab.rename" || it[1] === "space.rename") return this.rename(it[1], it[2].id);
     if (it[1] === "pane.rename") return this.renamePane(it[2].pane);
+    if (it[1] === "terminal.alias") return this.aliasTerminal(it[2].terminal);
     closeOverlay(props()?.overlay);
     run(it[1], it[2]);
   }
@@ -167,6 +172,12 @@ export default class Menu extends View {
   renamePane(pane) {
     closeOverlay(props()?.overlay);
     openOverlay({ mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 192, props: { title: "Rename pane", value: panes().find((x) => x.pane === pane)?.name ?? "", command: { name: "pane.rename", args: { pane } } } });
+  }
+
+  aliasTerminal(terminal) {
+    const term = terminals().find((x) => x.address === terminal);
+    closeOverlay(props()?.overlay);
+    openOverlay({ mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 192, props: { title: "Rename sub-agent", value: term?.labels?.alias ?? "", label: { terminal, key: "alias" } } });
   }
 
   rename(command, id) {
@@ -234,7 +245,7 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.pt(6))
+            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "terminal.kill" || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.pt(6))
             .child(h_flex()
             .id(`mi-${i}`)
             .relative()
