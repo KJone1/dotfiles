@@ -764,7 +764,6 @@ export default class Spaces extends View {
       .when(p.status === "blocked" && !here, (el) => el.bg(t.blocked + "14"))
       .cursor_pointer()
       .on_hover((h, cx) => { if (!h) this.hoverGear = null; this.hovering(id, cx, h); })
-      .on_mouse_down("left", (e) => { if (e.click_count === 2) renameDialog("pane.rename", { pane: p.pane }, p.name ?? "", "Rename pane"); })
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); menu(); })
       .on_click(() => {
         if (!w.active) run("space.select", { id: w.id });
@@ -802,7 +801,6 @@ export default class Spaces extends View {
       .when(tab.status === "blocked" && !here, (el) => el.bg(t.blocked + "14"))
       .cursor_pointer()
       .on_hover((h, cx) => { if (!h) this.hoverGear = null; this.hovering(id, cx, h); })
-      .on_mouse_down("left", (e) => { if (e.click_count === 2) renameDialog("tab.rename", { id: tab.id }, tab.named ? tab.name : "", "Rename tab"); })
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.tabMenu(w, tab); })
       .on_click(() => {
         if (!w.active) run("space.select", { id: w.id });
