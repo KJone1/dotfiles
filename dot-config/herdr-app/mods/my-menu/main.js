@@ -67,9 +67,14 @@ function items(p, git, agents = []) {
     }
     case "closed-project":
       return [["Remove project", "project.remove", { folder: tg.folder }]];
+    case "pane-close":
+      return [
+        ["Rename pane", "pane.rename", { pane: tg.pane }],
+        ["Close pane", "pane.close", { pane: tg.pane }],
+      ];
     case "tab":
       return [
-        ["Rename", "tab.rename", { id: tg.id }],
+        ["Rename tab", "tab.rename", { id: tg.id }],
         ["Close tab", "tab.close", { id: tg.id }],
       ];
     case "space": {
@@ -152,8 +157,22 @@ export default class Menu extends View {
       run("my-spaces.remove");
       return;
     }
+    if (it[1] === "tab.rename" || it[1] === "space.rename") return this.rename(it[1], it[2].id);
+    if (it[1] === "pane.rename") return this.renamePane(it[2].pane);
     closeOverlay(props()?.overlay);
     run(it[1], it[2]);
+  }
+
+  renamePane(pane) {
+    closeOverlay(props()?.overlay);
+    openOverlay({ mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 192, props: { title: "Rename pane", value: panes().find((x) => x.pane === pane)?.name ?? "", command: { name: "pane.rename", args: { pane } } } });
+  }
+
+  rename(command, id) {
+    const tab = command === "tab.rename";
+    const item = tab ? spaces().flatMap((s) => s.tabs ?? []).find((x) => x.id === id) : spaces().find((s) => s.id === id);
+    closeOverlay(props()?.overlay);
+    openOverlay({ mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 192, props: { title: tab ? "Rename tab" : "Rename project", value: item?.named ? item.name : "", command: { name: command, args: { id } } } });
   }
 
   history(id) {
@@ -217,7 +236,6 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(props()?.tab === "project" && i === 1, el => el.pt(6))
             .when(i > 0 && (it[1].endsWith(".close") || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.pt(6))
             .child(h_flex()
             .id(`mi-${i}`)

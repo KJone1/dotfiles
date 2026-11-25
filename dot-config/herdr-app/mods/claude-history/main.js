@@ -1,5 +1,5 @@
 import * as fs from "fs/promises";
-import { View, div } from "gpui-kit";
+import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, run, theme, home, knownAgents, props, closeOverlay } from "herdr";
 
@@ -156,7 +156,7 @@ export default class ClaudeHistory extends View {
       .child(
         h_flex().items_center().gap(8)
           .child(div().flex_1().truncate().text_size(15).font_semibold().text_color(t.foreground).child(this.name ? `Conversations in ${this.name}` : "Conversations"))
-          .child(div().id("ch-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(() => this.close()).child("Esc")))
+          .child(div().id("ch-close").size(26).flex().items_center().justify_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip("Close").on_click(() => this.close()).child(svg("mods/workspace-chrome/x.svg").size(14).text_color(t.muted))))
       .child(
         h_flex().h(30).px(8).items_center().rounded(6).bg(t.surface).border(1).border_color(t.border)
           .child(Input.new(this.input).flex_1().h_full().text_size(12).text_color(t.foreground)))
