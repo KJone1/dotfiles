@@ -772,8 +772,8 @@ export default class Spaces extends View {
       })
       .when(Boolean(lead), (el) => el.child(lead))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(this.hoverSpace === id ? t.accent : lit ? t.foreground : t.muted).child(p.zoomed ? `${name} Z` : name))
-      .when(r.subs.length > 0, (el) => el.child(foldControl(key, r.subs.map((s) => kidStatus(s.t, this.listed)), r.subs.length, open, (cx) => this.toggle(key, cx), t)))
-      .when(this.hoverSpace === id, (el) => el.child(this.gear(p.pane, main ? "Tab menu" : "Pane menu", menu, t)));
+      .when(this.hoverSpace === id, (el) => el.child(this.gear(p.pane, main ? "Tab menu" : "Pane menu", menu, t)))
+      .when(r.subs.length > 0, (el) => el.child(foldControl(key, r.subs.map((s) => kidStatus(s.t, this.listed)), r.subs.length, open, (cx) => this.toggle(key, cx), t)));
     return shell(id, x, here, t)
       .child(row)
       .children(open ? r.subs.map((s) => this.kidRow(t, s, TAB_PAD)) : []);
@@ -810,8 +810,8 @@ export default class Spaces extends View {
       })
       .when(Boolean(lead), (el) => el.child(lead))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(this.hoverSpace === id ? t.accent : lit ? t.foreground : t.muted).child(tab.zoomed ? `${item.name} Z` : item.name))
-      .when(subs.length > 0, (el) => el.child(foldControl(key, subs.map((s) => kidStatus(s.t, this.listed)), subs.length, open, (cx) => this.toggle(key, cx), t)))
-      .when(this.hoverSpace === id, (el) => el.child(this.gear(tab.id, "Tab menu", () => this.tabMenu(w, tab), t)));
+      .when(this.hoverSpace === id, (el) => el.child(this.gear(tab.id, "Tab menu", () => this.tabMenu(w, tab), t)))
+      .when(subs.length > 0, (el) => el.child(foldControl(key, subs.map((s) => kidStatus(s.t, this.listed)), subs.length, open, (cx) => this.toggle(key, cx), t)));
     return shell(id, x, here, t)
       .child(row)
       .children(open ? subs.map((s) => this.kidRow(t, s, indent)) : []);
