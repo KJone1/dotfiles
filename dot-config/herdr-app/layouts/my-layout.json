@@ -17,7 +17,7 @@
             "mod": "my-chrome"
           },
           "size": {
-            "px": 46
+            "px": 38
           },
           "window_drag": true
         },
@@ -35,8 +35,39 @@
                 "weight": 1
               },
               "min": 90
+            },
+            {
+              "id": "todos-gap",
+              "type": "row",
+              "size": {
+                "px": 8
+              },
+              "children": []
+            },
+            {
+              "id": "todos",
+              "type": "block",
+              "content": {
+                "mod": "my-todos"
+              },
+              "size": {
+                "px": 300
+              }
+            },
+            {
+              "id": "sidebar-bottom",
+              "type": "row",
+              "size": {
+                "px": 8
+              },
+              "children": []
             }
-          ]
+          ],
+          "padding": [
+            0,
+            8
+          ],
+          "resizable": false
         }
       ],
       "size": {
@@ -44,7 +75,7 @@
       },
       "min": 44,
       "max": 480,
-      "background": "chrome",
+      "background": "canvas",
       "resizable": false
     },
     {
@@ -63,7 +94,7 @@
                 "pane": {
                   "header": {
                     "content": {
-                      "mod": "pane"
+                      "mod": "my-pane"
                     },
                     "reveal": "always",
                     "height": 30,
@@ -104,6 +135,6 @@
   "titlebar": "none",
   "traffic_lights": [
     12,
-    16
+    13
   ]
 }
