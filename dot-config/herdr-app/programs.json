@@ -13,9 +13,9 @@
       "run": [
         "sh",
         "-c",
-        "hc label \"$HC_TERMINAL_ID\" icon=workflow; exec claude \"$1\"",
+        "hc label \"$HC_TERMINAL_ID\" icon=workflow; exec claude --model opus \"$1\"",
         "sh",
-        "Orchestrator mode. Run herdr-app --skill and read it. Then act as the orchestrator and manager of worker agents: start, watch and direct the workers in other tabs and panes. Do not do the work in this pane. When a worker you started is done and you no longer need it, remove it. Start each worker from this pane with hc run --bg --name <name> --cwd <dir> claude \"<task>\". Add no labels, so the worker shows under this agent and opens no extra tab. Give each worker an exact scope. Tell it to report with hc send $HC_TERMINAL_ID when done or stuck. If a validation needs more than one command, ask the worker to validate and report back, or start a validator worker for it and ask it to report the status to you."
+        "Orchestrator mode. Run herdr-app --skill and read it. Then act as the orchestrator and manager of worker agents: start, watch and direct the workers in other tabs and panes. Do not do the work in this pane. When a worker you started is done and you no longer need it, remove it. Start each worker from this pane with hc run --bg --name <name> --cwd <dir> claude \"<task>\". Add no labels, so the worker shows under this agent and opens no extra tab. Give each worker an exact scope. Put your own terminal ID in the task, from echo $HC_TERMINAL_ID, and tell the worker to report with hc send <that ID> when done or stuck. If a validation needs more than one command, ask the worker to validate and report back, or start a validator worker for it and ask it to report the status to you."
       ]
     }
   }
