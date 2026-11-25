@@ -90,25 +90,26 @@ export default class WorkspaceChrome extends View {
     })();
   }
 
-  button(id, label, action) {
+  button(id, icon, action) {
     const t = theme();
-    return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground))
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(label);
+    return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover))
+      .on_hover((h, cx) => { if (h ? this.hoverId !== id : this.hoverId === id) { this.hoverId = h ? id : null; cx.notify(); } })
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(icon(this.hoverId === id ? t.foreground : t.muted));
   }
   render() {
     const t = theme();
     const collapsed = narrow();
-    return h_flex().size_full().bg(t.chrome).pl(collapsed ? 6 : 14).pr(10).gap(4).items_center().text_size(13.5)
+    return h_flex().size_full().bg(t.canvas).pl(collapsed ? 6 : 14).pr(10).gap(4).items_center().text_size(13.5)
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(76))
       .when(!collapsed, el => el.child(div().flex_1()))
-      .when(!collapsed, el => el.child(this.button("search", svg("mods/workspace-chrome/search.svg").size(15), () => run("mod.open", { name: "picker" }))))
-      .when(!collapsed, el => el.child(this.button("keep-awake", svg("assets/coffee.svg").size(15).text_color(this.awake ? t.accent : t.muted), (_e, cx) => this.toggleAwake(cx))
+      .when(!collapsed, el => el.child(this.button("search", (c) => svg("mods/workspace-chrome/search.svg").size(15).text_color(c), () => run("mod.open", { name: "picker" }))))
+      .when(!collapsed, el => el.child(this.button("keep-awake", (c) => svg("assets/coffee.svg").size(15).text_color(this.awake ? t.accent : c), (_e, cx) => this.toggleAwake(cx))
         .tooltip(this.awake ? "Keep awake: on" : "Keep awake")))
-      .when(!collapsed, el => el.child(this.button("dark-mode", svg(settings().dark ? "assets/sun.svg" : "assets/moon.svg").size(15), () => this.toggleDark())
+      .when(!collapsed, el => el.child(this.button("dark-mode", (c) => svg(settings().dark ? "assets/sun.svg" : "assets/moon.svg").size(15).text_color(c), () => this.toggleDark())
         .tooltip(settings().dark ? "Light mode" : "Dark mode")))
-      .when(!collapsed, el => el.child(this.button("settings", svg("mods/workspace-chrome/settings.svg").size(15), () => run("app.settings")).relative()
+      .when(!collapsed, el => el.child(this.button("settings", (c) => svg("mods/my-chrome/settings.svg").size(15).text_color(c), () => run("app.settings")).relative()
         .when(Boolean(updates().app.ready), el => el.child(div().size(6).rounded_full().bg(t.accent).absolute().top(4).right(4)))))
       // On the macOS rail the traffic lights fill the row; the agents list's » unfolds it.
-      .when(!(collapsed && window()?.platform === "macos"), el => el.child(this.button("sidebar-toggle", svg("mods/workspace-chrome/sidebar.svg").size(15), toggleSidebar)));
+      .when(!(collapsed && window()?.platform === "macos"), el => el.child(this.button("sidebar-toggle", (c) => svg(collapsed ? "mods/my-spaces/panel-left-open.svg" : "mods/my-chrome/panel-left-close.svg").size(15).text_color(c), toggleSidebar)));
   }
 }
