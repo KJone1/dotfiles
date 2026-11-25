@@ -41,6 +41,10 @@ function place(s, ps) {
   return ps.find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
 }
 const rowHeight = ({ tree }) => (tree ? 28 : 30);
+
+function renameDialog(name, args, value, title) {
+  openOverlay({ mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 192, props: { title, value, command: { name, args } } });
+}
 const RAIL_CELL = 32;
 // A space's name and its git tail never shrink below this, so a short one ("api")
 // stays readable instead of turning into an ellipsis next to a long branch.
@@ -77,12 +81,11 @@ export function tone(t, status) {
   return t[status] ?? t.unknown;
 }
 
-const GUIDE_X = 17;
-const TREE_GUIDE_X = 36;
-const ELBOW_W = 10;
-const GUIDE_OVERLAP = 4;
+const TAB_X = 24;
+const TREE_TAB_X = 43;
+const TAB_PAD = 8;
 const AGENT_ROW = 28;
-const guideOf = (tree) => (tree ? TREE_GUIDE_X : GUIDE_X);
+const tabX = (tree) => (tree ? TREE_TAB_X : TAB_X);
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 const rank = (s) => RANK[s] ?? 0;
 const mostUrgent = (list) => list.reduce((m, s) => (rank(s) > rank(m) ? s : m), null);
@@ -117,7 +120,7 @@ function label(tab, lead) {
   return ((tab.name === prog || !tab.named) && liveTitle(lead)) || base;
 }
 
-const paneLabel = (pane) => pane.name || liveTitle(pane) || pane.program?.name || "Terminal";
+const paneLabel = (pane, tab, n) => pane.name || (tab.named ? `${tab.name} ${n}` : liveTitle(pane) || pane.program?.name || "Terminal");
 
 function programIcon(p, size, color) {
   if (!p?.icon) return null;
@@ -127,8 +130,7 @@ function programIcon(p, size, color) {
 // Blocked mark and fold control adapted from kanso-spaces (jlopezlira/herdr-kanso, Apache-2.0).
 function stateMark(t, status) {
   if (status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
-  if (status === "blocked") return div().size(14).flex_none().rounded_full().bg(t.blocked)
-    .text_size(10).font_bold().text_color(t.chrome).flex().items_center().justify_center().child("!");
+  if (status === "blocked") return svg("assets/flag.svg").size(16).flex_none().text_color(t.blocked);
   if (status === "done") return svg("assets/check.svg").size(12).mx(1).flex_none().text_color(t.done);
   return div().size(7).mx(3).flex_none().rounded(4).bg(t.dim + "00");
 }
@@ -151,14 +153,11 @@ function foldControl(id, statuses, count, open, onToggle, t) {
     .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none());
 }
 
-function stem(guide, last, t) {
-  const mid = AGENT_ROW / 2;
-  return [
-    div().absolute().left(guide).top(-GUIDE_OVERLAP).w(1).bg(t.input)
-      .when(last, (el) => el.h(mid + GUIDE_OVERLAP))
-      .when(!last, (el) => el.bottom(0)),
-    div().absolute().left(guide).top(mid).w(ELBOW_W).h(1).bg(t.input),
-  ];
+function shell(id, x, active, t) {
+  return v_flex().id(`shell-${id}`).flex_none().ml(x).rounded(8).border_1()
+    .border_color(active ? t.dim + "80" : "#00000000")
+    .when(active, (el) => el.bg(t.selected))
+    .when(!active, (el) => el.hover((s) => s.bg(t.hover)));
 }
 
 export default class Spaces extends View {
@@ -177,6 +176,9 @@ export default class Spaces extends View {
     this.born = {};
     this.pressed = null;
     this.over = null;
+    this.dragTab = null;
+    this.dragSpace = null;
+    this.overTab = null;
     this.scroll = ScrollHandle.new(); // the list's position: the active space is brought into view through it
     this.activeAt = -1; // the active space's place among the list's children (headers and rows), -1 when not drawn
     this.machines = [];
@@ -198,7 +200,9 @@ export default class Spaces extends View {
     this.loadProjects(cx);
     cx.spawn(async (cx) => {
       for (;;) {
-        if ((await nextCommand()) !== "remove") continue;
+        const command = await nextCommand();
+        if (command === "rename-tab" || command === "rename-space") { this.renameActive(command); continue; }
+        if (command !== "remove") continue;
         const folder = shared("projects.remove");
         setShared("projects.remove", null);
         if (typeof folder === "string") await this.removeProject(folder, cx);
@@ -209,6 +213,14 @@ export default class Spaces extends View {
     cx.timer.every(60000, cx => this.loadProjects(cx));
     // Refresh only when the refs could have changed (see `due`).
     cx.timer.every(250, (cx) => this.checkNew(cx));
+  }
+
+  renameActive(command) {
+    const space = spaces().find((s) => s.active);
+    if (!space) return;
+    if (command === "rename-space") return renameDialog("space.rename", { id: space.id }, space.named ? space.name : "", "Rename project");
+    const tab = (space.tabs ?? []).find((x) => x.active);
+    if (tab) renameDialog("tab.rename", { id: tab.id }, tab.named ? tab.name : "", "Rename tab");
   }
 
   checkNew(cx) {
@@ -517,8 +529,8 @@ export default class Spaces extends View {
         .on_click(() => run("space.new", { machine: m ?? "" }))
         .when(collapsed, el => el.w(RAIL_CELL).rounded(6).justify_center().tooltip(`New project on ${m ?? "this computer"}`)
           .child(h_flex().size(18).rounded(5).border_1().border_color(t.dim).items_center().justify_center()
-            .child(svg("mods/workspace-chrome/plus.svg").size(10))))
-        .when(!collapsed, el => el.child(svg("mods/workspace-chrome/plus.svg").size(12)).child("New project there"));
+            .child(svg("mods/my-spaces/plus.svg").size(10))))
+        .when(!collapsed, el => el.child(svg("mods/my-spaces/plus.svg").size(12)).child("New project there"));
       if (!collapsed && rebuilt) { before += 1; return [head]; }
       const cell = collapsed ? railCell : (el) => el;
       const guidance = !collapsed && login ? [v_flex().px(8).pb(6).gap(3).flex_none()
@@ -614,16 +626,32 @@ export default class Spaces extends View {
     cx.notify();
   }
 
+  hoverIcon(id, hovered, cx) {
+    if (hovered ? this.hoverGear !== id : this.hoverGear === id) {
+      this.hoverGear = hovered ? id : null;
+      cx.notify();
+    }
+  }
+
+  sessionTarget(w) {
+    return { space: w.id, folder: this.projects.find((p) => p.folder === this.places.get(w.id))?.folder ?? (w.folder || undefined), name: w.name };
+  }
+
+  sessionMenu(target) {
+    openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 220, height: 300, props: { tab: "project", target } });
+  }
+
   plus(id, t, target) {
     return div().id(id).size(20).flex_none().rounded(6).flex().items_center().justify_center().text_color(t.dim)
       .tooltip("New session")
-      .hover(s => s.bg(t.input).text_color(t.foreground))
+      .hover(s => s.bg(t.input))
+      .on_hover((h, cx) => { if (h ? this.hoverGear !== id : this.hoverGear === id) { this.hoverGear = h ? id : null; cx.notify(); } })
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_mouse_up("left", (_e, cx) => {
         cx.stop_propagation();
-        openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 220, height: 300, props: { tab: "project", target } });
+        this.sessionMenu(target);
       })
-      .child(svg("mods/workspace-chrome/plus.svg").size(13));
+      .child(svg("mods/my-spaces/plus.svg").size(13).text_color(this.hoverGear === id ? t.foreground : t.dim));
   }
 
   closedRow(p, t) {
@@ -650,26 +678,21 @@ export default class Spaces extends View {
     cx.notify();
   }
 
-  tree(all, addr, lead = []) {
-    const kids = all.filter((k) => k.parent === addr && k.state === "live");
-    return kids.flatMap((k, i) => {
-      const last = i === kids.length - 1;
-      return [
-        { t: k, lines: [...lead, last ? "\u2514" : "\u251c"] },
-        ...this.tree(all, k.address, [...lead, last ? "" : "\u2502"]),
-      ];
-    });
+  tree(all, addr, depth = 1) {
+    return all
+      .filter((k) => k.parent === addr && k.state === "live")
+      .flatMap((k) => [{ t: k, depth }, ...this.tree(all, k.address, depth + 1)]);
   }
 
   prepare(sp) {
     const list = agents();
     const all = terminals();
     this.focusedAgent = focused()?.agent;
-    this.multi = list.length > 1;
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     this.kids = new Map(list.map((a) => [a.address, this.tree(all, a.address)]));
     const nested = new Set([...this.kids.values()].flatMap((subs) => subs.map((s) => s.t.address)));
-    const ps = panes();
+    const orchestrators = new Set(all.filter((x) => x.labels?.icon === "workflow").map((x) => x.address));
+    const ps = panes().map((p) => orchestrators.has(p.terminal) ? { ...p, program: { ...p.program, icon: "assets/orchestrator.svg", tint: true } } : p);
     const leads = leadPanes(ps);
     this.places = new Map(sp.map((s) => [s.id, trimmed(place(s, ps) ?? "")]));
     this.byProject = new Map(sp.map((s) => [s.id, (s.tabs ?? []).map((tab) => {
@@ -689,8 +712,7 @@ export default class Spaces extends View {
     const on = k.address === this.focusedAgent;
     return h_flex()
       .id(`sub-${k.address}`)
-      .relative()
-      .pl(indent + 24)
+      .pl(indent + 25 + 22 * (s.depth - 1))
       .pr(8)
       .rounded(8)
       .h(26)
@@ -699,30 +721,40 @@ export default class Spaces extends View {
       .text_size(12.5)
       .on_hover((h, cx) => this.hovering(`sub-${k.address}`, cx, h))
       .on_click(() => run(this.listed.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address }))
-      .children(s.lines.map((l) => div().self_start().mt(-4).w(9).h(17).mr(12).flex_none()
-        .when(Boolean(l), (el) => el.border_l(1).border_color(t.input))
-        .when(l === "\u2514" || l === "\u251c", (el) => el.border_b(1))))
       .when(Boolean(lead), (el) => el.child(div().mr(8).child(lead)))
-      .child(div().flex_1().truncate().text_color(this.hoverSpace === `sub-${k.address}` ? t.accent : on ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address))
-      .when(on && this.multi, (el) => el.child(div().absolute().left(indent + 24 + 21 * s.lines.length - 8).top(6).w(2).h(14).rounded(1).bg(t.accent)));
+      .child(div().flex_1().truncate().text_color(this.hoverSpace === `sub-${k.address}` ? t.accent : on ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address));
   }
 
   tabMenu(w, tab) {
     openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 200, height: 90, props: { tab: "tab", target: { id: tab.id, space: w.id } } });
   }
 
-  paneRow(w, r, indent, here, t) {
+  paneMenu(p) {
+    openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 240, height: 90, props: { tab: "pane-close", target: { pane: p.pane } } });
+  }
+
+  gear(key, tip, open, t) {
+    return div().id(`gear-${key}`).size(20).flex_none().rounded(6).flex().items_center().justify_center()
+      .tooltip(tip)
+      .hover(s => s.bg(t.input))
+      .on_hover((h, cx) => { if (h ? this.hoverGear !== key : this.hoverGear === key) { this.hoverGear = h ? key : null; cx.notify(); } })
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_up("left", (_e, cx) => { cx.stop_propagation(); open(); })
+      .child(svg("mods/workspace-chrome/settings.svg").size(13).text_color(this.hoverGear === key ? t.foreground : t.dim));
+  }
+
+  paneRow(w, tab, r, x, here, t, main, n) {
     const p = r.pane;
     const id = `pane-${p.pane}`;
+    const menu = main ? () => this.tabMenu(w, tab) : () => this.paneMenu(p);
     const key = `pane:${p.pane}`;
     const open = !this.closed.has(key);
     const lead = leadMark(t, p.status, programIcon(p.program, 16, t.foreground), 16);
     const lit = (here && p.focused) || p.status === "blocked";
-    const name = paneLabel(p);
+    const name = paneLabel(p, tab, n);
     const row = h_flex()
       .id(id)
-      .relative()
-      .pl(indent)
+      .pl(TAB_PAD)
       .pr(8)
       .h(AGENT_ROW)
       .flex_none()
@@ -731,36 +763,31 @@ export default class Spaces extends View {
       .gap(9)
       .when(p.status === "blocked" && !here, (el) => el.bg(t.blocked + "14"))
       .cursor_pointer()
-      .on_hover((h, cx) => this.hovering(id, cx, h))
+      .on_hover((h, cx) => { if (!h) this.hoverGear = null; this.hovering(id, cx, h); })
+      .on_mouse_down("left", (e) => { if (e.click_count === 2) renameDialog("pane.rename", { pane: p.pane }, p.name ?? "", "Rename pane"); })
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); menu(); })
       .on_click(() => {
         if (!w.active) run("space.select", { id: w.id });
         run("pane.focus", { pane: p.pane });
       })
       .when(Boolean(lead), (el) => el.child(lead))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(this.hoverSpace === id ? t.accent : lit ? t.foreground : t.muted).child(p.zoomed ? `${name} Z` : name))
-      .when(r.subs.length > 0, (el) => el.child(foldControl(key, r.subs.map((s) => kidStatus(s.t, this.listed)), r.subs.length, open, (cx) => this.toggle(key, cx), t)));
-    return v_flex().flex_none().child(row).children(open ? r.subs.map((s) => this.kidRow(t, s, indent)) : []);
+      .when(r.subs.length > 0, (el) => el.child(foldControl(key, r.subs.map((s) => kidStatus(s.t, this.listed)), r.subs.length, open, (cx) => this.toggle(key, cx), t)))
+      .when(this.hoverSpace === id, (el) => el.child(this.gear(p.pane, main ? "Tab menu" : "Pane menu", menu, t)));
+    return shell(id, x, here, t)
+      .child(row)
+      .children(open ? r.subs.map((s) => this.kidRow(t, s, TAB_PAD)) : []);
   }
 
-  paneGroup(w, item, guide, last, t) {
-    const indent = guide + ELBOW_W + 13;
-    const here = w.active && item.tab.active;
-    const edge = (AGENT_ROW - 16) / 2;
-    return v_flex().relative().flex_none()
-      .children(item.rows.map((r) => this.paneRow(w, r, indent, here, t)))
-      .when(here && this.multi, (el) => el.child(div().absolute().left(guide + ELBOW_W + 5).top(edge).bottom(edge).w(2).rounded(1).bg(t.accent)))
-      .children(stem(guide, last, t));
-  }
-
-  tabRow(w, item, guide, last, t) {
-    if (item.rows.length > 1) return this.paneGroup(w, item, guide, last, t);
+  tabRow(w, item, x, t) {
     const { tab, subs } = item;
-    const indent = guide + ELBOW_W + 13;
+    const here = w.active && tab.active;
+    if (item.rows.length > 1) return v_flex().flex_none().gap(2).children(item.rows.map((r, i) => this.paneRow(w, tab, r, x, here, t, i === 0, i + 1)));
+    const indent = TAB_PAD;
     const lead = leadMark(t, tab.status, programIcon(item.program, 16, t.foreground), 16);
     const id = `tab-${tab.id}`;
     const key = `tab:${tab.id}`;
     const open = !this.closed.has(key);
-    const here = w.active && tab.active;
     const lit = here || tab.status === "blocked";
     const row = h_flex()
       .id(id)
@@ -775,7 +802,7 @@ export default class Spaces extends View {
       .when(tab.status === "blocked" && !here, (el) => el.bg(t.blocked + "14"))
       .cursor_pointer()
       .on_hover((h, cx) => { if (!h) this.hoverGear = null; this.hovering(id, cx, h); })
-      .on_mouse_down("left", (e) => { if (e.click_count === 2) run("tab.rename", { id: tab.id }); })
+      .on_mouse_down("left", (e) => { if (e.click_count === 2) renameDialog("tab.rename", { id: tab.id }, tab.named ? tab.name : "", "Rename tab"); })
       .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.tabMenu(w, tab); })
       .on_click(() => {
         if (!w.active) run("space.select", { id: w.id });
@@ -784,17 +811,10 @@ export default class Spaces extends View {
       .when(Boolean(lead), (el) => el.child(lead))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(this.hoverSpace === id ? t.accent : lit ? t.foreground : t.muted).child(tab.zoomed ? `${item.name} Z` : item.name))
       .when(subs.length > 0, (el) => el.child(foldControl(key, subs.map((s) => kidStatus(s.t, this.listed)), subs.length, open, (cx) => this.toggle(key, cx), t)))
-      .when(this.hoverSpace === id, (el) => el.child(div().id(`gear-${tab.id}`).size(18).flex_none().rounded(5).flex().items_center().justify_center()
-        .tooltip("Tab menu")
-        .on_hover((h, cx) => { if (h ? this.hoverGear !== tab.id : this.hoverGear === tab.id) { this.hoverGear = h ? tab.id : null; cx.notify(); } })
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_mouse_up("left", (_e, cx) => { cx.stop_propagation(); this.tabMenu(w, tab); })
-        .child(svg("mods/workspace-chrome/settings.svg").size(13).text_color(this.hoverGear === tab.id ? t.foreground : t.dim))))
-      .when(here && this.multi, (el) => el.child(div().absolute().left(guide + ELBOW_W + 5).top((AGENT_ROW - 16) / 2).w(2).h(16).rounded(1).bg(t.accent)));
-    return v_flex().relative().flex_none()
+      .when(this.hoverSpace === id, (el) => el.child(this.gear(tab.id, "Tab menu", () => this.tabMenu(w, tab), t)));
+    return shell(id, x, here, t)
       .child(row)
-      .children(open ? subs.map((s) => this.kidRow(t, s, indent)) : [])
-      .children(stem(guide, last, t));
+      .children(open ? subs.map((s) => this.kidRow(t, s, indent)) : []);
   }
 
   // Only what's unusual, after the name: "herdr \u00b7 spike". The repo or
@@ -865,7 +885,7 @@ export default class Spaces extends View {
         cx.notify();
       })
       .on_mouse_down("right", () => this.menu(w))
-      .on_hover((on, cx) => this.hovering(w.id, cx, on))
+      .on_hover((on, cx) => { if (!on) this.hoverGear = null; this.hovering(w.id, cx, on); })
       .child(
         h_flex()
           .gap(9)
@@ -874,7 +894,7 @@ export default class Spaces extends View {
           .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
-          .when(this.hoverSpace === w.id, el => el.child(this.plus(`plus-${w.id}`, t, { space: w.id, folder: this.projects.find((p) => p.folder === this.places.get(w.id))?.folder ?? (w.folder || undefined), name: w.name })))
+          .when(this.hoverSpace === w.id, el => el.child(this.plus(`plus-${w.id}`, t, this.sessionTarget(w))))
           .when(mine.length > 0, el => el.child(foldControl(
             key,
             mine.flatMap(e => [e.tab.status, ...e.subs.map(s => kidStatus(s.t, this.listed))]),
@@ -885,30 +905,81 @@ export default class Spaces extends View {
           ))),
       );
     if (!mine.length || !open) return head;
-    return v_flex().flex_none().pb(4).child(head).children(mine.map((e, i) => this.tabRow(w, e, guideOf(tree), i === mine.length - 1, t)));
+    return v_flex().flex_none().gap(2).pb(4).child(head).children(mine.map((e) => this.tabRow(w, e, tabX(tree), t)));
+  }
+
+  railIcon(w, id, program, status, here, tip, go, t, tab) {
+    const order = this.dragTab ? (spaces().find((s) => s.id === w.id)?.tabs ?? []).map((x) => x.id) : [];
+    const landing = this.dragTab && this.overTab === tab.id && this.dragTab !== tab.id && order.includes(this.dragTab);
+    const downward = order.indexOf(this.dragTab) < order.indexOf(tab.id);
+    const pic = status === "working"
+      ? svg("mods/workspace-chrome/spinner.svg").size(16).flex_none().text_color(t.working).spin(900)
+      : status === "blocked"
+        ? svg("assets/flag.svg").size(18).flex_none().text_color(t.blocked)
+        : status === "done"
+          ? svg("assets/check.svg").size(16).flex_none().text_color(t.done)
+          : programIcon(program, 18, t.foreground) ?? svg("mods/workspace-chrome/terminal.svg").size(18).flex_none().text_color(t.foreground);
+    return div().id(`rail-${id}`).relative().w(RAIL_CELL).h(30).flex_none().rounded(8).flex().items_center().justify_center()
+      .border_1().border_color(here ? t.dim + "80" : "#00000000")
+      .tooltip(tip)
+      .cursor_pointer()
+      .when(here, (el) => el.bg(t.selected))
+      .when(!here, (el) => el.hover((s) => s.bg(t.hover)))
+      .when(this.dragTab === tab.id && this.overTab !== tab.id, (el) => el.opacity(0.5))
+      .when(landing, (el) => el.child(div().absolute().left(2).right(2).h(2).bg(t.accent).when(downward, (line) => line.bottom(0)).when(!downward, (line) => line.top(0))))
+      .on_mouse_down("left", () => {
+        this.dragTab = tab.id;
+        this.dragSpace = w.id;
+        this.overTab = tab.id;
+      })
+      .on_mouse_move((_e, cx) => {
+        const over = this.dragTab && this.dragSpace === w.id ? tab.id : null;
+        if (this.dragTab && this.overTab !== over) {
+          this.overTab = over;
+          cx.notify();
+        }
+      })
+      .on_mouse_up("left", (_e, cx) => {
+        const from = this.dragTab;
+        const over = this.overTab;
+        this.dragTab = null;
+        this.dragSpace = null;
+        this.overTab = null;
+        if (from && over === tab.id && from !== tab.id) {
+          const at = (spaces().find((s) => s.id === w.id)?.tabs ?? []).findIndex((x) => x.id === tab.id);
+          if (at !== -1) run("tab.move", { id: from, index: at + 1 });
+        }
+        cx.notify();
+      })
+      .on_click(() => {
+        if (!w.active) run("space.select", { id: w.id });
+        go();
+      })
+      .child(pic);
   }
 
   compact({ w, i }, t) {
-    return railCell(h_flex()
-      .id(`space-${w.id}`)
-      .relative()
-      .w(RAIL_CELL)
-      .h(26)
-      .rounded(6)
-      .justify_center()
-      .items_center()
-      .when(w.active, (el) => el.bg(t.selected))
-      .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
-      .on_click(() => run("space.select", { id: w.id }))
-      .child(div().text_color(w.active ? t.foreground : t.muted).child(String(i + 1)))
-      .child(div().absolute().right(5).text_color(tone(t, w.status)).child(glyph(w.status))));
+    const cells = (this.byProject.get(w.id) ?? []).flatMap((item) => {
+      const { tab } = item;
+      const here = w.active && tab.active;
+      if (item.rows.length > 1) {
+        return item.rows.map((r, i) => this.railIcon(w, `pane-${r.pane.pane}`, r.pane.program, r.pane.status, here && r.pane.focused, `${w.name} · ${paneLabel(r.pane, tab, i + 1)}`, () => run("pane.focus", { pane: r.pane.pane }), t, tab));
+      }
+      return [this.railIcon(w, `tab-${tab.id}`, item.program, tab.status, here, `${w.name} · ${item.name}`, () => run("tab.select", { id: tab.id }), t, tab)];
+    });
+    return railCell(v_flex().flex_none().gap(2)
+      .when(i > 0, (el) => el.child(h_flex().h(11).flex_none().justify_center().items_center().child(div().h(1).w(20).bg(t.border))))
+      .children(cells));
   }
 
-  render() {
+  render(cx) {
     const t = theme();
     const collapsed = narrow();
+    const todos = find(layout(), "todos");
+    if (todos && (todos.hidden === true) !== collapsed) cx.timer.after(0, () => run(collapsed ? "layout.hide" : "layout.show", { id: "todos" }));
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
+    const current = sp.find(p => p.active);
     const ids = new Set(sp.map(p => p.id));
     const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
     let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
@@ -929,18 +1000,22 @@ export default class Spaces extends View {
       this.revealedAt = this.activeAt;
       if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
     }
-    return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
+    return v_flex().size_full().min_h(0).rounded(10).border_1().border_color(t.border).bg(t.chrome).text_size(13)
+      .when(collapsed, el => el.child(h_flex().h(31).flex_none().items_center().justify_center()
+        .child(div().id("expand").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover))
+          .tooltip("Expand sidebar").on_hover((h, cx) => this.hoverIcon("expand", h, cx)).on_click(toggleSidebar).child(svg("mods/my-spaces/panel-left-open.svg").size(15).text_color(this.hoverGear === "expand" ? t.foreground : t.muted)))))
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, el => el.pl(0).pr(0).justify_center())
         .when(!collapsed, el => el.child("Projects"))
-        .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover).text_color(t.foreground))
-          .tooltip("Add project").on_click((_e, cx) => this.addProject(cx)).child(svg("mods/workspace-chrome/plus.svg").size(14))))
+        .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover))
+          .tooltip(collapsed && current ? "New session" : "Add project")
+          .on_hover((h, cx) => this.hoverIcon("space-new", h, cx))
+          .on_click((_e, cx) => (collapsed && current ? this.sessionMenu(this.sessionTarget(current)) : this.addProject(cx)))
+          .child(svg("mods/my-spaces/plus.svg").size(14).text_color(this.hoverGear === "space-new" ? t.foreground : t.muted))))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.
         .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
-        .on_mouse_up("left", (_e, cx) => { this.pressed = null; cx.notify(); })
-        .children(list))
-      .when(collapsed, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
-        .child(div().id("collapse").text_size(13).text_color(t.dim).hover(s => s.text_color(t.foreground)).on_click(toggleSidebar).child("»"))));
+        .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.dragTab = null; this.dragSpace = null; this.overTab = null; cx.notify(); })
+        .children(list));
   }
 }
