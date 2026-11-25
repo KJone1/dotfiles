@@ -3,5 +3,9 @@
   "cloned_from": {
     "name": "menu",
     "version": "0.1.16"
+  },
+  "overlay": {
+    "width": 300,
+    "height": 230
   }
 }

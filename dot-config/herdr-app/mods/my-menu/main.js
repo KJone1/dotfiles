@@ -49,6 +49,7 @@ function items(p, git, agents = []) {
       return [
         ...(inTab
           ? [
+              ["Rename pane", "pane.rename", { pane: tg.pane }],
               ["Split right", "pane.split", { direction: "right", pane: tg.pane }],
               ["Split down", "pane.split", { direction: "down", pane: tg.pane }],
               ["Zoom", "pane.zoom", { pane: tg.pane }],
@@ -105,8 +106,8 @@ function menuIcon(command) {
 
 function leadIcon(it, t) {
   const a = it[3];
-  if (a?.icon) return a.tint ? svg(a.icon).size(14).flex_none().text_color(t.muted) : image(a.icon).size(14).flex_none();
-  return svg(a === "shell" ? "icons/shell.svg" : menuIcon(it[1])).size(14).flex_none().text_color(t.muted);
+  if (a?.icon) return a.tint ? svg(a.icon).size(16).flex_none().text_color(t.muted) : image(a.icon).size(16).flex_none();
+  return svg(a === "shell" ? "icons/shell.svg" : menuIcon(it[1])).size(16).flex_none().text_color(t.muted);
 }
 
 // The key bound to a command, for the hint on the right.
@@ -219,11 +220,8 @@ export default class Menu extends View {
       .w_full()
       .min_h(0)
       .p(4)
-      .rounded(8)
-      .border_1()
-      .border_color(t.border)
-      .bg(t.popover)
-      .text_size(13)
+      .when(props()?.tab !== "pane", el => el.rounded(8).border_1().border_color(t.border).bg(t.popover))
+      .text_size(14)
       .on_key_down((e, cx) => {
         if (e.key === "down" || e.key === "up") this.keyed = true;
         if (e.key === "down") this.at = (this.at + 1) % list.length;
@@ -240,7 +238,7 @@ export default class Menu extends View {
             .child(h_flex()
             .id(`mi-${i}`)
             .relative()
-            .h(26)
+            .h(30)
             .px(8)
             .gap(9)
             .rounded(6)
@@ -253,7 +251,7 @@ export default class Menu extends View {
               .opacity(i === this.hovered || (this.keyed && i === this.at) ? 1 : 0).transition("opacity", { duration: 120, easing: "ease-out" }))
             .child(leadIcon(it, t))
             .child(div().flex_1().child(it[1] === "pull" && this.pulling ? "Pulling..." : it[0]))
-            .child(div().text_size(11).text_color(t.dim).child(props()?.tab === "project" ? "" : shortcut(it[1], it[2])))),
+            .child(div().text_size(12).text_color(t.dim).child(props()?.tab === "project" ? "" : shortcut(it[1], it[2])))),
         ),
       );
   }
