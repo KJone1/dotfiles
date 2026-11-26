@@ -7,17 +7,18 @@
   "sounds": {
     "enabled": false
   },
-  "font_size": 16,
+  "font": "Atkinson Hyperlegible Mono",
+  "font_size": 14,
   "font_ligatures": false,
   "terminal_line_height": 1.25,
-  "terminal_cell_width": 1,
+  "terminal_cell_width": 1.05,
   "terminal_scroll_speed": 1,
   "ui_font": "JetBrains Mono",
   "telemetry": false,
   "minimum_contrast": 1.6,
-  "appearance": "light",
+  "appearance": "dark",
   "theme": {
-    "light": "zedokai-light",
-    "dark": "graphite"
+    "light": "borders-light",
+    "dark": "kanagawa-wave"
   }
 }
