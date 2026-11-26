@@ -7,3 +7,4 @@ cd-project.nvim.json
 CLAUDE.md
 .DS_Store
 .system
+gpui-kit.d.ts
