@@ -129,6 +129,8 @@ function programIcon(p, size, color) {
   return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
 }
 
+const projectIcon = (color, open) => svg(open ? "assets/folder-open.svg" : "assets/folder.svg").size(18).flex_none().text_color(color);
+
 // Blocked mark and fold control adapted from kanso-spaces (jlopezlira/herdr-kanso, Apache-2.0).
 function stateMark(t, status) {
   if (status === "working") return svg("mods/workspace-chrome/spinner.svg").size(12).mx(1).flex_none().text_color(t.working).spin(900);
@@ -669,7 +671,7 @@ export default class Spaces extends View {
       .hover(s => s.bg(t.hover))
       .on_hover((on, cx) => this.hovering(id, cx, on))
       .on_mouse_down("right", () => openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 200, height: 60, props: { tab: "closed-project", target: { folder: p.folder } } }))
-      .child(h_flex().size(18).flex_none().rounded(5).border_1().border_color(t.dim).items_center().justify_center().text_size(10.5).font_bold().text_color(t.dim).child([...p.name][0]?.toUpperCase() ?? "?"))
+      .child(projectIcon(t.dim, false))
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(p.name))
       .when(this.hoverSpace === id, el => el.child(this.plus(`plus-${id}`, t, { folder: p.folder, name: p.name })));
   }
@@ -910,7 +912,7 @@ export default class Spaces extends View {
           .gap(9)
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
-          .when(!tree, el => el.child(h_flex().size(18).flex_none().rounded(5).bg(fill).items_center().justify_center().text_size(10.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?")))
+          .when(!tree, el => el.child(projectIcon(fill, open)))
           .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
           .when(this.hoverSpace === w.id, el => el.child(this.plus(`plus-${w.id}`, t, this.sessionTarget(w))))

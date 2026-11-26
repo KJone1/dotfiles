@@ -532,7 +532,7 @@ export default class MyDiff extends View {
     return div().id(row.key).relative().h(26).w_full().flex_none().cursor_pointer()
       .when(selected, (e) => e.bg(t.selected)).when(!selected, (e) => e.hover((s) => s.bg(t.hover)))
       .child(h_flex().size_full().pl(8 + row.depth * 16).pr(6).items_center()
-        .child(svg(dir ? "assets/folder.svg" : "assets/file.svg").size(16).flex_none().mr(6).text_color(t.muted))
+        .child(svg(dir ? (row.open ? "assets/folder-open.svg" : "assets/folder.svg") : "assets/file.svg").size(16).flex_none().mr(6).text_color(t.muted))
         .child(div().flex_1().min_w(0).truncate().text_color(color).when(!dir && f.status === "D", (e) => e.line_through()).child(dir ? row.label : row.name))
         .when(dir && !row.open, (e) => e.child(div().ml(8).text_size(11).text_color(t.dim).child(String(row.count))))
         .when(!dir && (f.add > 0 || f.del > 0), (e) => e.child(h_flex().flex_none().ml(8).gap(6).text_size(12)
