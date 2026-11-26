@@ -12,6 +12,7 @@
     "canvas": "#181820",
     "background": "#1f1f28",
     "foreground": "#dcd7ba",
+    "popover": "#2a2a37",
     "selected": "#2a2a37",
     "border": "#363646",
     "input": "#54546d",

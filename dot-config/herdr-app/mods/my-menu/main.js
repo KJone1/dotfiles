@@ -258,7 +258,7 @@ export default class Menu extends View {
             .text_color(t.foreground)
             .on_hover((on, cx) => { this.keyed = false; if (on) this.hovered = i; else if (this.hovered === i) this.hovered = null; cx.notify(); })
             .on_click((_e, cx) => this.choose(i, cx))
-            .child(div().absolute().top(0).left(0).right(0).bottom(0).rounded(6).bg(t.selected)
+            .child(div().absolute().top(0).left(0).right(0).bottom(0).rounded(6).bg(t.border)
               .opacity(i === this.hovered || (this.keyed && i === this.at) ? 1 : 0).transition("opacity", { duration: 120, easing: "ease-out" }))
             .child(leadIcon(it, t))
             .child(div().flex_1().child(it[1] === "pull" && this.pulling ? "Pulling..." : it[0]))
