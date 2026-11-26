@@ -229,7 +229,7 @@ export default class Todos extends View {
         .on_click((_e, cx) => { cx.stop_propagation(); this.toggle(item.id, cx); })
         .child(div().size(16).flex().items_center().justify_center().rounded(5).border_1()
           .border_color(item.done ? t.muted : t.dim).bg(item.done ? t.muted : t.chrome)
-          .when(item.done, (el) => el.child(svg("mods/my-todos/check.svg").size(11).text_color(t.chrome)))))
+          .when(item.done, (el) => el.child(svg("assets/check.svg").size(11).text_color(t.chrome)))))
       .child(editing
         ? this.field(t)
         : div().flex_1().min_w(0).text_color(item.done ? t.dim : t.foreground).when(item.done, (el) => el.line_through()).child(item.text))
@@ -237,7 +237,7 @@ export default class Todos extends View {
         .bg(t.hover).hover((s) => s.bg(t.input)).tooltip("Delete")
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_mouse_up("left", (_e, cx) => { cx.stop_propagation(); this.remove(item.id, cx); })
-        .child(svg("mods/my-todos/x.svg").size(12).text_color(t.muted))));
+        .child(svg("assets/x.svg").size(12).text_color(t.muted))));
   }
 
   render(cx) {
@@ -256,7 +256,7 @@ export default class Todos extends View {
           .tooltip("Add task")
           .on_hover((on, cx) => this.hovering("todo-new", on, cx))
           .on_click((_e, cx) => this.startAdding(cx))
-          .child(svg("mods/my-spaces/plus.svg").size(14).text_color(this.hover === "todo-new" ? t.foreground : t.muted))))
+          .child(svg("assets/plus.svg").size(14).text_color(this.hover === "todo-new" ? t.foreground : t.muted))))
       .when(!empty, (el) => el.child(v_flex().flex_1().min_h(0).px(8).pb(8).overflow_y_scrollbar().mode("always")
         .on_mouse_up("left", (_e, cx) => { this.dragId = null; this.overId = null; cx.notify(); })
         .child(v_flex().id("todo-list").flex_none().on_size_change((size) => this.fit(size.height))
