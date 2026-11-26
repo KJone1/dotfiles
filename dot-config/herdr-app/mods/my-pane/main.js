@@ -8,7 +8,7 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Scrollbar } from "gpui-base";
 import { panes, props, run, theme, home, layout, spaces, openOverlay, closeOverlay, shared, setShared } from "herdr";
 
-const DIFF_ROOT = "my-diff.root", DIFF_HEADER = "my-diff.header", DIFF_LAYOUT = "my-diff.layout", DIFF_TAB = "Git Diff";
+const DIFF_ROOT = "my-diff.root", DIFF_HEADER = "my-diff.header", DIFF_LAYOUT = "my-diff.layout", DIFF_FOLD = "my-diff.fold", DIFF_TAB = "Git Diff";
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -139,6 +139,19 @@ export default class Pane extends View {
       .child(svg(`assets/panel-left-${collapsed ? "open" : "close"}.svg`).size(14));
   }
 
+  foldToggle(t, p, d) {
+    const folded = Boolean(d?.folded);
+    return div().id(`diff-fold-${p.pane}`).size(22).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer().text_color(t.muted)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(folded ? "Expand all folders" : "Collapse all folders")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        setShared(DIFF_FOLD, { ...(shared(DIFF_FOLD) ?? {}), [p.tab]: { collapsed: !folded, at: Date.now() } });
+      })
+      .child(svg(`assets/chevrons-${folded ? "up-down" : "down-up"}.svg`).size(14));
+  }
+
   diffHeader(t, p) {
     const d = shared(DIFF_HEADER)?.[p.tab];
     return h_flex()
@@ -152,6 +165,7 @@ export default class Pane extends View {
       .text_size(13)
       .text_color(t.foreground)
       .child(this.treeToggle(t, p))
+      .when(Boolean(d?.files) && !shared(DIFF_LAYOUT)?.collapsed, (e) => e.child(this.foldToggle(t, p, d)))
       .child(svg("assets/git-compare-thin.svg").size(15).flex_none().text_color(t.muted))
       .child(div().font_semibold().child(DIFF_TAB))
       .when(Boolean(d?.repo), (e) => e.child(div().truncate().child(d.repo)))

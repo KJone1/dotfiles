@@ -2,7 +2,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list } from "gpui-base";
 import { spaces, machines, exec, readTextFile, watchFolder, theme, settings, window, shared, setShared, props, checking } from "herdr";
 
-const HEADER = "my-diff.header", ROOT = "my-diff.root", LAYOUT = "my-diff.layout", DETACHED = "detached HEAD", LOADING = "Loading changes…", NOT_A_REPO = "Not a git repository";
+const HEADER = "my-diff.header", ROOT = "my-diff.root", LAYOUT = "my-diff.layout", FOLD = "my-diff.fold", DETACHED = "detached HEAD", LOADING = "Loading changes…", NOT_A_REPO = "Not a git repository";
 const TREE_WIDTH = 340, TREE_MIN = 160, TREE_MAX_SHARE = 0.6, DIVIDER_HIT = 7;
 const zoom = () => Number(settings().zoom) || 1;
 
@@ -435,7 +435,21 @@ export default class MyDiff extends View {
     if (row.open) this.collapsed.add(row.path);
     else for (const folder of row.chain) this.collapsed.delete(folder);
     this.collapsedRev++;
+    this.publish();
     cx.notify();
+  }
+
+  applyFold(cx) {
+    const fold = shared(FOLD)?.[this.tab];
+    if (!fold || fold.at === this.foldAt) return;
+    this.foldAt = fold.at;
+    this.collapsed = new Set();
+    if (fold.collapsed) for (const f of this.files) {
+      const parts = f.path.split("/").slice(0, -1);
+      parts.forEach((_, i) => this.collapsed.add(parts.slice(0, i + 1).join("/")));
+    }
+    this.collapsedRev++;
+    cx.spawn(async () => this.publish());
   }
 
   pickRow(key, cx) {
@@ -460,7 +474,7 @@ export default class MyDiff extends View {
       repo: this.root ? this.root.split("/").filter(Boolean).pop() : "",
       branch: this.branch, files: this.loaded ? this.files.length : null,
       add: this.files.reduce((n, f) => n + f.add, 0), del: this.files.reduce((n, f) => n + f.del, 0),
-      root: this.root, worktrees: this.worktrees,
+      root: this.root, worktrees: this.worktrees, folded: this.collapsed.size > 0,
     };
     // A machine whose layout is still loading lists no tabs: keep its entries.
     const live = machines().every((m) => m.layout === "ready") ? new Set(spaces().flatMap((s) => s.tabs.map((t) => t.id))) : null;
@@ -543,6 +557,7 @@ export default class MyDiff extends View {
 
   render(cx) {
     this.refreshIfDue(cx);
+    this.applyFold(cx);
     const t = theme(), size = settings().font_size, family = settings().font_family;
     const style = { t, height: rowHeight(size), gutter: this.gutter(size), plus: tint(t.ansi2), minus: tint(t.ansi1) };
     const shown = this.files.find((f) => f.path === this.open);
