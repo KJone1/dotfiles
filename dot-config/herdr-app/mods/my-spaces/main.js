@@ -206,6 +206,7 @@ export default class Spaces extends View {
       for (;;) {
         const command = await nextCommand();
         if (command === "rename-tab" || command === "rename-space") { this.renameActive(command); continue; }
+        if (command === "add") { this.addProject(cx); continue; }
         if (command !== "remove") continue;
         const folder = shared("projects.remove");
         setShared("projects.remove", null);
@@ -669,11 +670,19 @@ export default class Spaces extends View {
       .items_center()
       .gap(9)
       .hover(s => s.bg(t.hover))
-      .on_hover((on, cx) => this.hovering(id, cx, on))
       .on_mouse_down("right", () => openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 200, height: 60, props: { tab: "closed-project", target: { folder: p.folder } } }))
       .child(projectIcon(t.dim, false))
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(p.name))
-      .when(this.hoverSpace === id, el => el.child(this.plus(`plus-${id}`, t, { folder: p.folder, name: p.name })));
+      .child(this.plus(`plus-${id}`, t, { folder: p.folder, name: p.name }));
+  }
+
+  chevron(key, open, t) {
+    const id = `fold-${key}`;
+    return div().id(id).size(20).flex_none().rounded(6).flex().items_center().justify_center().cursor_pointer()
+      .on_hover((h, cx) => this.hoverIcon(id, h, cx))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_up("left", (_e, cx) => { cx.stop_propagation(); this.toggle(key, cx); })
+      .child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).text_color(this.hoverGear === id ? t.foreground : t.dim));
   }
 
   toggle(id, cx) {
@@ -804,7 +813,7 @@ export default class Spaces extends View {
   tabRow(w, item, x, t) {
     const { tab, subs, diff } = item;
     const here = w.active && tab.active;
-    if (item.rows.length > 1) return v_flex().flex_none().gap(2).children(item.rows.map((r, i) => this.paneRow(w, tab, r, x, here, t, i === 0, i + 1, diff)));
+    if (item.rows.length > 1) return this.draggable(v_flex().id(`tab-group-${tab.id}`).flex_none().gap(2), w, tab, t).children(item.rows.map((r, i) => this.paneRow(w, tab, r, x, here, t, i === 0, i + 1, diff)));
     const indent = TAB_PAD;
     const lead = leadMark(t, tab.status, programIcon(item.program, 16, t.foreground), 16);
     const id = `tab-${tab.id}`;
@@ -833,7 +842,7 @@ export default class Spaces extends View {
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(this.hoverSpace === id ? t.accent : lit ? t.foreground : t.muted).child(tab.zoomed ? `${item.name} Z` : item.name))
       .when(this.hoverSpace === id, (el) => el.child(diff ? this.closeTab(tab, t) : this.gear(tab.id, "Tab menu", () => this.tabMenu(w, tab), t)))
       .when(subs.length > 0, (el) => el.child(foldControl(key, subs.map((s) => kidStatus(s.t, this.listed)), subs.length, open, (cx) => this.toggle(key, cx), t)));
-    return shell(id, x, here, t)
+    return this.draggable(shell(id, x, here, t), w, tab, t)
       .child(row)
       .children(open ? subs.map((s) => this.kidRow(t, s, indent)) : []);
   }
@@ -867,6 +876,7 @@ export default class Spaces extends View {
     const mine = this.byProject.get(w.id) ?? [];
     const key = `space:${w.id}`;
     const open = !this.closed.has(key);
+    const top = open ? null : mostUrgent(mine.flatMap(e => [e.tab.status, ...e.subs.map(s => kidStatus(s.t, this.listed))]));
     const head = v_flex()
       .relative()
       .id(`space-${w.id}`)
@@ -902,7 +912,7 @@ export default class Spaces extends View {
         if (from !== null && over === w.id && from !== w.id) {
           const index = spaces().findIndex(s => s.id === w.id);
           if (index !== -1) run("space.move", { id: from, index: index + 1 });
-        } else if (from === w.id) run("space.select", { id: w.id });
+        } else if (from === w.id && mine.length) this.toggle(key, cx);
         cx.notify();
       })
       .on_mouse_down("right", () => this.menu(w))
@@ -911,41 +921,23 @@ export default class Spaces extends View {
         h_flex()
           .gap(9)
           .items_center()
-          .when(Boolean(tree), el => el.pl(22).child(svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim)))
-          .when(!tree, el => el.child(projectIcon(fill, open)))
-          .child(div().flex_initial().min_w(SIDE_MIN).truncate().text_color(t.foreground).child(w.name))
+          .when(Boolean(tree), el => el.pl(22).child(leadMark(t, top, svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim), 13)))
+          .when(!tree, el => el.child(leadMark(t, top, projectIcon(fill, open), 18)))
+          .child(h_flex().flex_initial().min_w(SIDE_MIN).gap(4).items_center()
+            .child(div().flex_initial().min_w(0).truncate().text_color(t.foreground).child(w.name))
+            .when(mine.length > 0, el => el.child(this.chevron(key, open, t))))
           .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
-          .when(this.hoverSpace === w.id, el => el.child(this.plus(`plus-${w.id}`, t, this.sessionTarget(w))))
-          .when(mine.length > 0, el => el.child(foldControl(
-            key,
-            mine.flatMap(e => [e.tab.status, ...e.subs.map(s => kidStatus(s.t, this.listed))]),
-            mine.length,
-            open,
-            cx => this.toggle(key, cx),
-            t,
-          ))),
+          .child(this.plus(`plus-${w.id}`, t, this.sessionTarget(w))),
       );
     if (!mine.length || !open) return head;
     return v_flex().flex_none().gap(2).pb(4).child(head).children(mine.map((e) => this.tabRow(w, e, tabX(tree), t)));
   }
 
-  railIcon(w, id, program, status, here, tip, go, t, tab) {
+  draggable(el, w, tab, t) {
     const order = this.dragTab ? (spaces().find((s) => s.id === w.id)?.tabs ?? []).map((x) => x.id) : [];
     const landing = this.dragTab && this.overTab === tab.id && this.dragTab !== tab.id && order.includes(this.dragTab);
     const downward = order.indexOf(this.dragTab) < order.indexOf(tab.id);
-    const pic = status === "working"
-      ? svg("mods/workspace-chrome/spinner.svg").size(16).flex_none().text_color(t.working).spin(900)
-      : status === "blocked"
-        ? svg("assets/flag.svg").size(18).flex_none().text_color(t.blocked)
-        : status === "done"
-          ? svg("assets/check.svg").size(16).flex_none().text_color(t.done)
-          : programIcon(program, 18, t.foreground) ?? svg("mods/workspace-chrome/terminal.svg").size(18).flex_none().text_color(t.foreground);
-    return div().id(`rail-${id}`).relative().w(RAIL_CELL).h(30).flex_none().rounded(8).flex().items_center().justify_center()
-      .border_1().border_color(here ? t.dim + "80" : "#00000000")
-      .tooltip(tip)
-      .cursor_pointer()
-      .when(here, (el) => el.bg(t.selected))
-      .when(!here, (el) => el.hover((s) => s.bg(t.hover)))
+    return el.relative()
       .when(this.dragTab === tab.id && this.overTab !== tab.id, (el) => el.opacity(0.5))
       .when(landing, (el) => el.child(div().absolute().left(2).right(2).h(2).bg(t.accent).when(downward, (line) => line.bottom(0)).when(!downward, (line) => line.top(0))))
       .on_mouse_down("left", () => {
@@ -971,7 +963,24 @@ export default class Spaces extends View {
           if (at !== -1) run("tab.move", { id: from, index: at + 1 });
         }
         cx.notify();
-      })
+      });
+  }
+
+  railIcon(w, id, program, status, here, tip, go, t, tab) {
+    const pic = status === "working"
+      ? svg("mods/workspace-chrome/spinner.svg").size(16).flex_none().text_color(t.working).spin(900)
+      : status === "blocked"
+        ? svg("assets/flag.svg").size(18).flex_none().text_color(t.blocked)
+        : status === "done"
+          ? svg("assets/check.svg").size(16).flex_none().text_color(t.done)
+          : programIcon(program, 18, t.foreground) ?? svg("mods/workspace-chrome/terminal.svg").size(18).flex_none().text_color(t.foreground);
+    const cell = div().id(`rail-${id}`).w(RAIL_CELL).h(30).flex_none().rounded(8).flex().items_center().justify_center()
+      .border_1().border_color(here ? t.dim + "80" : "#00000000")
+      .tooltip(tip)
+      .cursor_pointer()
+      .when(here, (el) => el.bg(t.selected))
+      .when(!here, (el) => el.hover((s) => s.bg(t.hover)));
+    return this.draggable(cell, w, tab, t)
       .on_click(() => {
         if (!w.active) run("space.select", { id: w.id });
         go();
@@ -1025,15 +1034,13 @@ export default class Spaces extends View {
       .when(collapsed, el => el.child(h_flex().h(31).flex_none().items_center().justify_center()
         .child(div().id("expand").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover))
           .tooltip("Expand sidebar").on_hover((h, cx) => this.hoverIcon("expand", h, cx)).on_click(toggleSidebar).child(svg("assets/panel-left-open.svg").size(15).text_color(this.hoverGear === "expand" ? t.foreground : t.muted)))))
-      .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
-        .when(collapsed, el => el.pl(0).pr(0).justify_center())
-        .when(!collapsed, el => el.child("Projects"))
+      .when(collapsed, el => el.child(h_flex().h(31).flex_none().items_center().justify_center()
         .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover))
-          .tooltip(collapsed && current ? "New session" : "Add project")
+          .tooltip(current ? "New session" : "Add project")
           .on_hover((h, cx) => this.hoverIcon("space-new", h, cx))
-          .on_click((_e, cx) => (collapsed && current ? this.sessionMenu(this.sessionTarget(current)) : this.addProject(cx)))
-          .child(svg("assets/plus.svg").size(14).text_color(this.hoverGear === "space-new" ? t.foreground : t.muted))))
-      .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
+          .on_click((_e, cx) => (current ? this.sessionMenu(this.sessionTarget(current)) : this.addProject(cx)))
+          .child(svg(current ? "assets/plus.svg" : "assets/folder-plus-corner.svg").size(14).text_color(this.hoverGear === "space-new" ? t.foreground : t.muted)))))
+      .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pt(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.
         .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.dragTab = null; this.dragSpace = null; this.overTab = null; cx.notify(); })
