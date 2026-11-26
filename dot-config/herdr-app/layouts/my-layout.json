@@ -37,14 +37,6 @@
               "min": 90
             },
             {
-              "id": "todos-gap",
-              "type": "row",
-              "size": {
-                "px": 8
-              },
-              "children": []
-            },
-            {
               "id": "todos",
               "type": "block",
               "content": {

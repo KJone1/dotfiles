@@ -3,13 +3,17 @@
 import * as fs from "fs/promises";
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { checking, home, layout, notify, run, theme, writeTextFile } from "herdr";
+import { checking, home, layout, notify, run, settings, theme, writeTextFile } from "herdr";
 
 const FILE = ".config/herdr-app/todos.json";
 const MIN_H = 96;
 const MAX_H = 320;
 const CARD_H = 41;
 const EMPTY_H = 33;
+const GAP = 8;
+const GRIP_W = 28;
+
+const zoom = () => Number(settings().zoom) || 1;
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -25,11 +29,12 @@ const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
 const parse = (text) => {
   const data = text ? JSON.parse(text) : {};
-  return (Array.isArray(data.todos) ? data.todos : [])
+  const items = (Array.isArray(data.todos) ? data.todos : [])
     .filter((x) => typeof x?.id === "string" && typeof x?.text === "string")
     .map((x) => ({ id: x.id, text: x.text, done: x.done === true }));
+  return { items, height: Number.isFinite(data.height) ? Math.max(MIN_H, data.height) : null };
 };
-const serialize = (items) => `${JSON.stringify({ todos: items }, null, 2)}\n`;
+const serialize = (items, height) => `${JSON.stringify({ todos: items, ...(height ? { height } : {}) }, null, 2)}\n`;
 const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 export default class Todos extends View {
@@ -46,6 +51,9 @@ export default class Todos extends View {
     this.dragId = null;
     this.overId = null;
     this.px = find(layout(), "todos")?.size?.px ?? 200;
+    this.manual = null; // the height the person dragged to; null follows the content
+    this.content = null;
+    this.resize = null;
     this.handle = cx.focus_handle();
     this.input = InputState.new({ placeholder: "New task" });
     this.input.on("submit", (_e, cx) => this.commit(cx));
@@ -77,7 +85,8 @@ export default class Todos extends View {
         return;
       }
       this.raw = text;
-      this.items = list;
+      this.items = list.items;
+      if (!this.resize) this.manual = list.height;
       cx.notify();
     });
   }
@@ -86,7 +95,7 @@ export default class Todos extends View {
     this.pending++;
     this.queue = this.queue.then(async () => {
       const path = `${home()}/${FILE}`;
-      const text = serialize(this.items);
+      const text = serialize(this.items, this.manual);
       try {
         if (text !== this.raw) await writeTextFile(path, text, this.raw);
         this.raw = text;
@@ -174,11 +183,44 @@ export default class Todos extends View {
 
   // The block takes a fixed height from the layout, so the content height sets it.
   fit(content) {
-    if (narrow()) return;
-    const want = content === null ? EMPTY_H : Math.max(MIN_H, Math.min(MAX_H, Math.round(content + CARD_H)));
+    if (narrow() || this.resize) return;
+    if (content) this.content = content;
+    const want = content === null ? EMPTY_H : this.manual ?? Math.max(MIN_H, Math.min(MAX_H, Math.round(content + CARD_H)));
+    this.setHeight(want);
+  }
+
+  setHeight(card) {
+    const want = card + GAP;
     if (Math.abs(want - this.px) < 3) return;
     this.px = want;
     run("layout.resize", { id: "todos", px: want });
+  }
+
+  startResize(e, cx) {
+    if (e.click_count >= 2) {
+      this.resize = null;
+      this.manual = null;
+      this.persist();
+      this.fit(this.content ?? 0);
+      cx.notify();
+      return;
+    }
+    this.resize = { y: e.position.y / zoom(), height: this.px - GAP };
+    cx.notify();
+  }
+
+  moveResize(e, cx) {
+    if (!this.resize) return;
+    if (e.pressed_button !== "left") return this.endResize(cx);
+    this.manual = Math.max(MIN_H, Math.round(this.resize.height + this.resize.y - e.position.y / zoom()));
+    this.setHeight(this.manual);
+  }
+
+  endResize(cx) {
+    if (!this.resize) return;
+    this.resize = null;
+    if (this.manual) this.persist();
+    cx.notify();
   }
 
   field(t) {
@@ -245,8 +287,14 @@ export default class Todos extends View {
     if (narrow()) return div();
     const rows = [...this.items.filter((i) => !i.done), ...this.items.filter((i) => i.done)].map((i) => this.row(i, t));
     const empty = rows.length === 0 && !this.adding;
-    if (empty || this.px < MIN_H) cx.timer.after(0, () => this.fit(empty ? null : 0));
-    return v_flex().id("todos").size_full().min_h(0).rounded(10).border_1().border_color(t.border).bg(t.chrome).text_size(12.5)
+    if (empty || this.px < MIN_H + GAP || this.content) cx.timer.after(0, () => this.fit(empty ? null : this.content ?? 0));
+    const grip = div().id("todo-resize").h(GAP).flex_none().flex().items_center().justify_center()
+      .when(!empty, (el) => el.cursor_row_resize()
+        .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.startResize(e, cx); })
+        .on_window_mouse_move((e, cx) => this.moveResize(e, cx))
+        .on_window_mouse_up("left", (_e, cx) => this.endResize(cx))
+        .child(div().w(GRIP_W).h(2).rounded(1).bg(t.border)));
+    return v_flex().size_full().min_h(0).child(grip).child(v_flex().id("todos").flex_1().min_h(0).rounded(10).border_1().border_color(t.border).bg(t.chrome).text_size(12.5)
       .when(this.adding || this.editing, (el) => el.track_focus(this.handle).on_key_down((e, cx) => {
         if (e.key === "escape") { this.close(cx); cx.stop_propagation(); }
       }))
@@ -261,6 +309,6 @@ export default class Todos extends View {
         .on_mouse_up("left", (_e, cx) => { this.dragId = null; this.overId = null; cx.notify(); })
         .child(v_flex().id("todo-list").flex_none().on_size_change((size) => this.fit(size.height))
           .when(this.adding, (el) => el.child(div().flex_none().h(32).mb(4).flex().child(this.field(t))))
-          .children(rows))));
+          .children(rows)))));
   }
 }
