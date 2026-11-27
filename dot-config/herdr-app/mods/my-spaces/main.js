@@ -1294,7 +1294,7 @@ export default class Spaces extends View {
         .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover))
           .tooltip(current ? "New session" : "Add project")
           .on_hover((h, cx) => this.hoverIcon("space-new", h, cx))
-          .on_click(() => (current ? this.sessionMenu(this.sessionTarget(current)) : openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 280, height: 260, props: { tab: "add-project" } })))
+          .on_click((_e, cx) => (current ? this.sessionMenu(this.sessionTarget(current)) : this.machines.length ? openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 280, height: 260, props: { tab: "add-project" } }) : this.addProject(cx)))
           .child(svg(current ? "assets/plus.svg" : "assets/folder-plus-corner.svg").size(14).text_color(this.hoverGear === "space-new" ? t.foreground : t.muted)))))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pt(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.

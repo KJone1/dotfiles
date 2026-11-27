@@ -31,7 +31,6 @@ function items(p, git, agents = [], machines = []) {
       return [
         ["Local folder", "project.add-local", {}, "folder"],
         ...list.map((m) => [`Remote folder: ${m.name}`, "project.add-remote", { machine: m.name }, "server"]),
-        ["Add SSH machine", "machine.add", {}, "plus"],
       ];
     }
     case "project": {
@@ -125,7 +124,6 @@ function leadIcon(it, t) {
   if (a?.icon) return a.tint ? svg(a.icon).size(16).flex_none().text_color(t.muted) : image(a.icon).size(16).flex_none();
   if (a === "folder") return svg("assets/folder.svg").size(16).flex_none().text_color(t.muted);
   if (a === "server") return svg("mods/workspace-chrome/server.svg").size(16).flex_none().text_color(t.muted);
-  if (a === "plus") return svg("mods/workspace-chrome/plus.svg").size(16).flex_none().text_color(t.muted);
   return svg(a === "shell" ? "icons/shell.svg" : menuIcon(it[1])).size(16).flex_none().text_color(t.muted);
 }
 
@@ -205,10 +203,6 @@ export default class Menu extends View {
           shared: { key: "projects.addRemote", command: "my-spaces.add-remote", extra: { machine: it[2].machine } },
         },
       });
-    }
-    if (it[1] === "machine.add") {
-      closeOverlay(props()?.overlay);
-      return openOverlay({ mod: "machine-add", kind: "dialog", width: 560 });
     }
     if (it[1] === "project.rename") {
       closeOverlay(props()?.overlay);
@@ -320,7 +314,7 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "terminal.kill" || it[1] === "project.remove" || it[1] === "app.help" || it[1] === "machine.add" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.pt(6))
+            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "terminal.kill" || it[1] === "project.remove" || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.pt(6))
             .child(h_flex()
             .id(`mi-${i}`)
             .relative()

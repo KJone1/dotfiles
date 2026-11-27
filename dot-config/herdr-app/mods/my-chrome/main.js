@@ -142,7 +142,8 @@ export default class WorkspaceChrome extends View {
       .when(!collapsed, el => el.child(this.button("add-project", (c) => svg("assets/folder-plus-corner.svg").size(15).text_color(c), (_e, cx) => {
         this.hoverId = null;
         cx.notify();
-        openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 280, height: 260, props: { tab: "add-project" } });
+        if ((shared("machines.list") ?? []).length) openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 280, height: 260, props: { tab: "add-project" } });
+        else run("my-spaces.add");
       })
         .tooltip("Add project")))
       .when(!collapsed, el => el.child(this.button("keep-awake", (c) => svg("assets/coffee.svg").size(15).text_color(this.awake ? (settings().dark ? t.ansi3 : t.accent) : c), (_e, cx) => this.toggleAwake(cx))
