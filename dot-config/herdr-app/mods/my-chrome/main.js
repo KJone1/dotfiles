@@ -141,7 +141,7 @@ export default class WorkspaceChrome extends View {
       .when(!collapsed, el => el.child(div().flex_1()))
       .when(!collapsed, el => el.child(this.button("add-project", (c) => svg("assets/folder-plus-corner.svg").size(15).text_color(c), () => run("my-spaces.add"))
         .tooltip("Add project")))
-      .when(!collapsed, el => el.child(this.button("keep-awake", (c) => svg("assets/coffee.svg").size(15).text_color(this.awake ? t.accent : c), (_e, cx) => this.toggleAwake(cx))
+      .when(!collapsed, el => el.child(this.button("keep-awake", (c) => svg("assets/coffee.svg").size(15).text_color(this.awake ? (settings().dark ? t.ansi3 : t.accent) : c), (_e, cx) => this.toggleAwake(cx))
         .tooltip(this.awake ? "Keep awake: on" : "Keep awake")))
       .when(!collapsed, el => el.child(this.button("git-diff", (c) => svg("assets/git-compare-thin.svg").size(15).text_color(c), openDiffTab)
         .tooltip(DIFF_TAB)))
