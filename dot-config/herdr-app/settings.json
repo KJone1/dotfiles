@@ -16,9 +16,9 @@
   "ui_font": "JetBrains Mono",
   "telemetry": false,
   "minimum_contrast": 1.6,
-  "appearance": "dark",
   "theme": {
     "light": "borders-light",
     "dark": "kanagawa-wave"
-  }
+  },
+  "appearance": "dark"
 }
