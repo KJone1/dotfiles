@@ -11,9 +11,13 @@ import { agents, terminals, focused, setAgentOrder, spaces, machines, panes, run
 const PROJECTS_FILE = ".config/herdr-app/projects.json";
 const trimmed = (path) => (path.length > 1 ? path.replace(/\/+$/, "") : path);
 const expand = (folder) => trimmed(folder.replace(/^~(?=\/|$)/, home()));
+const projectKey = (machine, folder) => JSON.stringify([machine ?? null, folder]);
 const parseProjects = (data) => (Array.isArray(data?.projects) ? data.projects : [])
   .filter((p) => typeof p?.name === "string" && typeof p?.folder === "string")
-  .map((p) => ({ name: p.name, folder: expand(p.folder) }));
+  .map((p) => {
+    const machine = typeof p?.machine === "string" && p.machine ? p.machine : null;
+    return { name: p.name, folder: machine ? trimmed(p.folder) : expand(p.folder), machine };
+  });
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -129,7 +133,14 @@ function programIcon(p, size, color) {
   return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
 }
 
-const projectIcon = (color, open) => svg(open ? "assets/folder-open.svg" : "assets/folder.svg").size(18).flex_none().text_color(color);
+function projectIcon(color, open, remote = false, online = false, t = null) {
+  const folder = svg(open ? "assets/folder-open.svg" : "assets/folder.svg").size(18).flex_none().text_color(color);
+  if (!remote) return folder;
+  return div().relative().size(18).flex_none()
+    .child(folder)
+    .child(div().absolute().top(0).left(0).size(18).flex().items_center().justify_center()
+      .child(svg(open ? "assets/folder-open-dot-pip.svg" : "assets/folder-dot-pip.svg").size(18).text_color(online ? "#22c55e" : t.dim)));
+}
 
 // Blocked mark and fold control adapted from kanso-spaces (jlopezlira/herdr-kanso, Apache-2.0).
 function stateMark(t, status) {
@@ -180,6 +191,11 @@ export default class Spaces extends View {
     this.born = {};
     this.pressed = null;
     this.over = null;
+    this.dragItem = null;
+    this.overItem = null;
+    this.visibleOrder = [];
+    this.savingProjects = false;
+    this.projectsDirty = false;
     this.dragTab = null;
     this.dragSpace = null;
     this.overTab = null;
@@ -193,6 +209,10 @@ export default class Spaces extends View {
     } catch { this.reconnecting = {}; }
     try { this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]")); } catch { this.folded = new Set(); }
     try { this.closed = new Set(JSON.parse(localStorage.getItem("agents.folded") ?? "[]")); } catch { this.closed = new Set(); }
+    try {
+      const saved = JSON.parse(localStorage.getItem("projects.order") ?? "[]");
+      this.itemOrder = Array.isArray(saved) ? saved.filter((k) => typeof k === "string") : [];
+    } catch { this.itemOrder = []; }
     this.byProject = new Map();
     this.kids = new Map();
     this.listed = new Map();
@@ -207,10 +227,22 @@ export default class Spaces extends View {
         const command = await nextCommand();
         if (command === "rename-tab" || command === "rename-space") { this.renameActive(command); continue; }
         if (command === "add") { this.addProject(cx); continue; }
+        if (command === "add-remote") {
+          const req = shared("projects.addRemote");
+          setShared("projects.addRemote", null);
+          if (req && typeof req.machine === "string") await this.addRemoteProject(req.machine, req.value ?? "", cx);
+          continue;
+        }
+        if (command === "rename-project") {
+          const req = shared("projects.rename");
+          setShared("projects.rename", null);
+          if (req && typeof req === "object") await this.renameProject(req, cx);
+          continue;
+        }
         if (command !== "remove") continue;
-        const folder = shared("projects.remove");
+        const target = shared("projects.remove");
         setShared("projects.remove", null);
-        if (typeof folder === "string") await this.removeProject(folder, cx);
+        if (typeof target === "string" || (target && typeof target.folder === "string")) await this.removeProject(target, cx);
       }
     });
     this.refreshMachines(cx);
@@ -223,7 +255,16 @@ export default class Spaces extends View {
   renameActive(command) {
     const space = spaces().find((s) => s.active);
     if (!space) return;
-    if (command === "rename-space") return renameDialog("space.rename", { id: space.id }, space.named ? space.name : "", "Rename project");
+    if (command === "rename-space") {
+      return openOverlay({
+        mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 192,
+        props: {
+          title: "Rename project",
+          value: space.named ? space.name : "",
+          shared: { key: "projects.rename", command: "my-spaces.rename-project", extra: { id: space.id, folder: this.places.get(space.id) || space.folder, machine: space.machine ?? null } },
+        },
+      });
+    }
     const tab = (space.tabs ?? []).find((x) => x.active);
     if (tab && !diffTabIds(panes()).has(tab.id)) renameDialog("tab.rename", { id: tab.id }, tab.named ? tab.name : "", "Rename tab");
   }
@@ -275,7 +316,7 @@ export default class Spaces extends View {
     if (window().active) {
       for (const k of keys) {
         const asks = this.git[k] || this.unsure.has(k);
-        if (asks && !this.folded.has(JSON.parse(k)[0]) && now - (this.checked[k] ?? 0) > FALLBACK) due.add(k);
+        if (asks && now - (this.checked[k] ?? 0) > FALLBACK) due.add(k);
       }
     }
     return due;
@@ -289,9 +330,20 @@ export default class Spaces extends View {
 
   refreshMachines(cx) {
     cx.spawn(async cx => {
-      try { const r = await hc(["machine", "ls", "--json"]); if (r.code === 0) this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary); } catch {}
+      try {
+        const r = await hc(["machine", "ls", "--json"]);
+        if (r.code === 0) {
+          this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary);
+          setShared("machines.list", this.machines);
+        }
+      } catch {}
       cx.notify();
     });
+  }
+
+  isOnline(machine) {
+    if (!machine) return true;
+    return this.machines.find((k) => k.name === machine)?.state === "connected";
   }
 
   rebuilt(machine) {
@@ -466,100 +518,176 @@ export default class Spaces extends View {
     return out.filter(r => this.shown.has(r.w.id));
   }
 
-  // The rows, under a header per machine once one isn't this computer.
+  spaceProjectKey(w, savedKeys) {
+    const m = w.machine ?? null;
+    for (const f of [this.places.get(w.id), w.folder ? trimmed(w.folder) : ""]) {
+      if (!f) continue;
+      const k = projectKey(m, f);
+      if (savedKeys.has(k)) return k;
+    }
+    return null;
+  }
+
+  combinedEntries(rows) {
+    const savedKeys = new Set(this.projects.map((p) => projectKey(p.machine, p.folder)));
+    const claimed = new Set();
+    const openEntries = [];
+    for (const r of rows) {
+      if (r.tree && openEntries.length) {
+        openEntries[openEntries.length - 1].kids.push(r);
+        continue;
+      }
+      const pk = this.spaceProjectKey(r.w, savedKeys);
+      const key = pk && !claimed.has(pk) ? pk : `space:${r.w.id}`;
+      if (pk && key === pk) claimed.add(pk);
+      openEntries.push({ kind: "open", row: r, kids: [], key });
+    }
+    const closedEntries = this.closedProjects().map((p) => ({ kind: "closed", project: p, key: projectKey(p.machine, p.folder) }));
+    const rank = new Map(this.itemOrder.map((k, i) => [k, i]));
+    return [...openEntries, ...closedEntries]
+      .map((e, idx) => ({ e, idx, r: rank.get(e.key) ?? Infinity }))
+      .sort((a, b) => a.r - b.r || a.idx - b.idx)
+      .map((x) => x.e);
+  }
+
   grouped(t, collapsed) {
     const rows = this.ordered();
-    const closedRows = collapsed ? [] : this.closedProjects().map((p) => this.closedRow(p, t));
+    const entries = this.combinedEntries(rows);
+    this.visibleOrder = entries.map((e) => e.key);
     this.order = [];
-    const draw = (r) => {
-      this.order.push(...(this.byProject.get(r.w.id) ?? []).flatMap((e) => e.agents.map((a) => a.address)));
-      return collapsed ? this.compact(r, t) : this.row(r, t);
-    };
-    // Where the active space's row lands among the children this returns: the list scrolls by its direct
-    // children, and machine headers, login notes and loading rows count too.
     this.activeAt = -1;
-    let before = 0;
-    const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
-    const loading = m => {
-      const layout = machines().find(k => k.name === m)?.layout;
-      return layout === "loading" || (!layout && this.machines.some(k => k.name === m && k.state === "connected"))
-        || spaces().some(s => (s.machine ?? null) === m && !this.shown.has(s.id));
-    };
-    const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
-    if (!remote.length) {
-      if (loading(null) && !rows.length) return [loadingRow(null)];
-      this.activeAt = rows.findIndex(r => r.w.active);
-      return [...rows.map(draw), ...closedRows];
+    const loading = machines().some((k) => k.layout === "loading")
+      || spaces().some((s) => !this.shown.has(s.id));
+    if (loading && !entries.length) {
+      return [h_flex().id("machine-loading-local").h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…")];
     }
-    const machineNames = [null, ...remote];
-    return machineNames.flatMap((m) => {
-      const mine = rows.filter((r) => (r.w.machine ?? null) === m);
-      const repair = this.reconnecting[m];
-      const machine = this.machines.find(k => k.name === m) ?? repair?.machine;
-      const connected = !m || machine?.state === "connected";
-      const rebuilt = this.rebuilt(machine) || !!repair;
-      const login = machine?.state === "needs_login" ? `hc machine login ${m}` : null;
-      const folded = this.folded.has(m);
-      const icon = svg(`mods/workspace-chrome/${m ? "server" : "monitor"}.svg`).size(13).flex_none();
-      const badge = div().absolute().right(-3).bottom(-2).size(6).rounded(3).border_1().border_color(t.chrome).bg(connected ? t.ansi2 : t.dim);
-      const head = h_flex().id(`machine-${m ?? "local"}`).h(26).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
-        .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : "This computer"))
-        .cursor_pointer().hover(s => s.bg(t.hover))
-        .on_click((_e, cx) => {
-          if (collapsed && login) { run("app.settings", { section: "machines" }); return; }
-          folded ? this.folded.delete(m) : this.folded.add(m);
-          localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
-          cx.notify();
-        })
-        .when(machine?.keeps_running_after_logout === false, el => el.child(div().id(`machine-logout-${m}`)
-          .flex_none().text_color(t.blocked).tooltip("Agents stop when you disconnect. Click for the fix.")
-          .on_click((_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "machine-add", kind: "dialog", width: 560 }); }).child("⚠")))
-        .when(!collapsed, el => el.child(icon))
-        .when(collapsed, el => el.child(div().relative().flex_none().child(icon).when(Boolean(m), el => el.child(badge))))
-        .when(!collapsed, el => el.child(div().flex_1().truncate().child(m ?? "This computer"))
-          .when(!connected && !rebuilt && !login, el => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
-          .when(rebuilt, el => el.child(h_flex().flex_none().gap(3).items_center()
-            .child(div().max_w(140).truncate().child(repair?.error || "rebuilt ·"))
-            .child(div().id(`machine-connect-${m}`).text_color(repair?.error ? t.blocked : t.muted)
-              .hover(s => s.text_color(t.foreground))
-              .tooltip(repair?.error || "This machine was rebuilt or replaced. Click to connect to the new one.")
-              .on_click((_e, cx) => { cx.stop_propagation(); this.reconnect(machine, cx); })
-              .child(repair?.busy ? "Connecting…" : "Connect"))))
-          .when(connected, el => el.child(div().id(`machine-add-${m ?? "local"}`).flex_none().px(4).rounded(4).hover(s => s.bg(t.hover).text_color(t.foreground))
-            .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", { machine: m ?? "" }); }).child("+")))
-          .child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
-          .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()));
-      const empty = h_flex().id(`machine-new-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().rounded(7)
-        .text_size(12).text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground))
-        .on_click(() => run("space.new", { machine: m ?? "" }))
-        .when(collapsed, el => el.w(RAIL_CELL).rounded(6).justify_center().tooltip(`New project on ${m ?? "this computer"}`)
-          .child(h_flex().size(18).rounded(5).border_1().border_color(t.dim).items_center().justify_center()
-            .child(svg("assets/plus.svg").size(10))))
-        .when(!collapsed, el => el.child(svg("assets/plus.svg").size(12)).child("New project there"));
-      if (!collapsed && rebuilt) { before += 1; return [head]; }
-      const cell = collapsed ? railCell : (el) => el;
-      const guidance = !collapsed && login ? [v_flex().px(8).pb(6).gap(3).flex_none()
-        .child(div().text_size(11).text_color(t.blocked).child("needs a login: run"))
-        .child(h_flex().gap(5).items_center()
-          .child(div().flex_1().min_w(0).truncate().tooltip(login).text_size(11).text_color(t.muted).child(login))
-          .child(div().id(`machine-login-copy-${m}`).flex_none().px(5).py(2).rounded(4)
-            .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
-            .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
-            .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
-      const items = [cell(head), ...guidance, ...(folded ? [] : [...(mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)]), ...(m ? [] : closedRows)])];
-      const first = folded ? -1 : mine.findIndex(r => r.w.active);
-      if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
-      before += items.length;
-      return items;
+    if (collapsed) {
+      const openRows = entries.filter((e) => e.kind === "open").flatMap((e) => [e.row, ...e.kids]);
+      this.activeAt = openRows.findIndex((r) => r.w.active);
+      return openRows.map((r, idx) => {
+        this.order.push(...(this.byProject.get(r.w.id) ?? []).flatMap((e) => e.agents.map((a) => a.address)));
+        return this.compact({ ...r, i: idx }, t);
+      });
+    }
+    const out = [];
+    for (const e of entries) {
+      if (e.kind === "closed") {
+        out.push(this.closedRow(e.project, e.key, t));
+        continue;
+      }
+      for (const r of [e.row, ...e.kids]) {
+        if (r.w.active) this.activeAt = out.length;
+        this.order.push(...(this.byProject.get(r.w.id) ?? []).flatMap((item) => item.agents.map((a) => a.address)));
+        out.push(this.row(r, t, r.tree ? null : e.key));
+      }
+    }
+    return out;
+  }
+
+  moveItem(fromKey, toKey, cx) {
+    const entries = this.combinedEntries(this.ordered());
+    const keys = entries.map((e) => e.key);
+    const from = keys.indexOf(fromKey);
+    const to = keys.indexOf(toKey);
+    if (from === -1 || to === -1 || from === to) return;
+    const moved = entries.splice(from, 1)[0];
+    entries.splice(to, 0, moved);
+    const nextKeys = entries.map((e) => e.key);
+    const savedKeys = new Set(this.projects.map((p) => projectKey(p.machine, p.folder)));
+    const hiddenSaved = this.itemOrder.filter((k) => savedKeys.has(k) && !nextKeys.includes(k));
+    this.itemOrder = [...nextKeys, ...hiddenSaved];
+    localStorage.setItem("projects.order", JSON.stringify(this.itemOrder));
+    const rank = new Map(this.itemOrder.map((k, i) => [k, i]));
+    this.projects = this.projects
+      .map((p, idx) => ({ p, idx, r: rank.get(projectKey(p.machine, p.folder)) ?? Infinity }))
+      .sort((a, b) => a.r - b.r || a.idx - b.idx)
+      .map((x) => x.p);
+    this.persistProjectsOrder(cx);
+    this.syncOpenSpaces(entries);
+  }
+
+  syncOpenSpaces(entries) {
+    const sp = spaces();
+    const order = sp.map((w) => w.id);
+    const desiredByMachine = new Map();
+    for (const e of entries) {
+      if (e.kind !== "open") continue;
+      const m = e.row.w.machine ?? null;
+      if (!desiredByMachine.has(m)) desiredByMachine.set(m, []);
+      desiredByMachine.get(m).push(e.row.w.id, ...e.kids.map((k) => k.w.id));
+    }
+    const target = [...order];
+    for (const [m, ids] of desiredByMachine) {
+      const wanted = new Set(ids);
+      const slots = [];
+      for (let i = 0; i < sp.length; i++) {
+        if ((sp[i].machine ?? null) === m && wanted.has(sp[i].id)) slots.push(i);
+      }
+      if (slots.length !== ids.length) continue;
+      for (let i = 0; i < slots.length; i++) target[slots[i]] = ids[i];
+    }
+    for (let i = 0; i < target.length; i++) {
+      const from = order.indexOf(target[i]);
+      if (from === -1 || from === i) continue;
+      run("space.move", { id: target[i], index: i + 1 });
+      order.splice(i, 0, order.splice(from, 1)[0]);
+    }
+  }
+
+  persistProjectsOrder(cx) {
+    this.projectsDirty = true;
+    if (this.savingProjects) return;
+    this.savingProjects = true;
+    cx.spawn(async (cx) => {
+      while (this.projectsDirty) {
+        this.projectsDirty = false;
+        await this.writeProjectsOrder();
+      }
+      this.savingProjects = false;
+      cx.notify();
     });
+  }
+
+  async writeProjectsOrder() {
+    const path = `${home()}/${PROJECTS_FILE}`;
+    const text = await fs.readFile(path, "utf8").catch(() => null);
+    if (!text) return;
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      return;
+    }
+    if (!Array.isArray(data.projects)) return;
+    const rank = new Map(this.itemOrder.map((k, i) => [k, i]));
+    const keyOf = (p) => {
+      if (typeof p?.folder !== "string") return null;
+      const m = typeof p?.machine === "string" && p.machine ? p.machine : null;
+      return projectKey(m, m ? trimmed(p.folder) : expand(p.folder));
+    };
+    const sorted = data.projects
+      .map((p, idx) => ({ p, idx, r: rank.get(keyOf(p)) ?? Infinity }))
+      .sort((a, b) => a.r - b.r || a.idx - b.idx)
+      .map((x) => x.p);
+    if (JSON.stringify(sorted) === JSON.stringify(data.projects)) return;
+    const next = { ...data, projects: sorted };
+    try {
+      await writeTextFile(path, `${JSON.stringify(next, null, 2)}\n`, text);
+    } catch (e) {
+      notify({ title: "Could not save projects.json", body: String(e?.message ?? e), level: "error" });
+      return;
+    }
+    this.projects = parseProjects(next);
   }
 
   loadProjects(cx) {
     cx.spawn(async (cx) => {
+      if (this.savingProjects || this.projectsDirty) return;
       let list = [];
       try {
         list = parseProjects(JSON.parse(await fs.readFile(`${home()}/${PROJECTS_FILE}`, "utf8")));
       } catch {}
+      if (this.savingProjects || this.projectsDirty) return;
       if (JSON.stringify(list) === JSON.stringify(this.projects)) return;
       this.projects = list;
       cx.notify();
@@ -570,34 +698,95 @@ export default class Spaces extends View {
     cx.spawn(async (cx) => {
       const folder = await pickFolder({ prompt: "Add" }).catch(() => null);
       if (!folder) return;
-      const dir = trimmed(folder);
-      const path = `${home()}/${PROJECTS_FILE}`;
-      const text = await fs.readFile(path, "utf8").catch(() => null);
-      let data = {};
-      try {
-        data = text ? JSON.parse(text) : {};
-      } catch {
-        notify({ title: "projects.json is not valid JSON", body: "Fix the file, then add the project again.", level: "error" });
-        return;
-      }
-      const name = base(dir) || dir;
-      if (parseProjects(data).some((p) => p.folder === dir)) {
-        notify({ title: `${name} is already a project`, level: "info", timeout: 4000 });
-        return;
-      }
-      const next = { ...data, projects: [...(Array.isArray(data.projects) ? data.projects : []), { name, folder: dir }] };
-      try {
-        await writeTextFile(path, `${JSON.stringify(next, null, 2)}\n`, text);
-      } catch (e) {
-        notify({ title: "Could not save projects.json", body: String(e?.message ?? e), level: "error" });
-        return;
-      }
-      this.projects = parseProjects(next);
-      cx.notify();
+      await this.saveProject({ name: base(trimmed(folder)) || trimmed(folder), folder: trimmed(folder), machine: null }, cx);
     });
   }
 
-  async removeProject(folder, cx) {
+  async addRemoteProject(machine, rawFolder, cx) {
+    let dir = trimmed((rawFolder ?? "").trim() || "~");
+    let remoteHome = null;
+    if (dir === "~" || dir.startsWith("~/")) {
+      const r = await exec("sh", ["-c", 'printf %s "$HOME"'], { on: machine }).catch(() => null);
+      if (r?.code === 0 && r.stdout.trim()) {
+        remoteHome = trimmed(r.stdout.trim());
+        dir = dir === "~" ? remoteHome : trimmed(`${remoteHome}${dir.slice(1)}`);
+      }
+    }
+    const name = dir === remoteHome || dir === "~" ? "~" : base(dir) || dir;
+    await this.saveProject({ name, folder: dir, machine }, cx);
+  }
+
+  async saveProject({ name, folder, machine }, cx) {
+    const path = `${home()}/${PROJECTS_FILE}`;
+    const text = await fs.readFile(path, "utf8").catch(() => null);
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      notify({ title: "projects.json is not valid JSON", body: "Fix the file, then add the project again.", level: "error" });
+      return;
+    }
+    const key = projectKey(machine, folder);
+    if (parseProjects(data).some((p) => projectKey(p.machine, p.folder) === key)) {
+      notify({ title: `${name} is already a project`, level: "info", timeout: 4000 });
+      return;
+    }
+    const entry = machine ? { name, folder, machine } : { name, folder };
+    const next = { ...data, projects: [...(Array.isArray(data.projects) ? data.projects : []), entry] };
+    try {
+      await writeTextFile(path, `${JSON.stringify(next, null, 2)}\n`, text);
+    } catch (e) {
+      notify({ title: "Could not save projects.json", body: String(e?.message ?? e), level: "error" });
+      return;
+    }
+    this.projects = parseProjects(next);
+    cx.notify();
+  }
+
+  async renameProject(req, cx) {
+    const value = typeof req.value === "string" ? req.value.trim() : "";
+    const space = req.id ? spaces().find((s) => s.id === req.id) : null;
+    if (req.id) run("space.rename", { id: req.id, name: value });
+    const machine = req.machine ?? space?.machine ?? null;
+    const norm = (f) => (machine ? trimmed(f) : expand(f));
+    const candidates = new Set([req.folder, space ? this.places.get(space.id) : null, space?.folder].filter(Boolean).map((f) => projectKey(machine, norm(f))));
+    if (!candidates.size) return;
+    const path = `${home()}/${PROJECTS_FILE}`;
+    const text = await fs.readFile(path, "utf8").catch(() => null);
+    if (!text) return;
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      notify({ title: "projects.json is not valid JSON", body: "Fix the file, then rename the project again.", level: "error" });
+      return;
+    }
+    const list = Array.isArray(data.projects) ? data.projects : [];
+    let changed = false;
+    const projects = list.map((p) => {
+      if (typeof p?.folder !== "string") return p;
+      const m = typeof p?.machine === "string" && p.machine ? p.machine : null;
+      const f = m ? trimmed(p.folder) : expand(p.folder);
+      if (!candidates.has(projectKey(m, f))) return p;
+      changed = true;
+      const fallback = !m && f === home() ? "~" : base(f) || f;
+      return { ...p, name: value || fallback };
+    });
+    if (!changed) return;
+    const next = { ...data, projects };
+    try {
+      await writeTextFile(path, `${JSON.stringify(next, null, 2)}\n`, text);
+    } catch (e) {
+      notify({ title: "Could not save projects.json", body: String(e?.message ?? e), level: "error" });
+      return;
+    }
+    this.projects = parseProjects(next);
+    cx.notify();
+  }
+
+  async removeProject(target, cx) {
+    const folder = typeof target === "string" ? target : target.folder;
+    const machine = typeof target === "string" ? null : (target.machine ?? null);
     const path = `${home()}/${PROJECTS_FILE}`;
     const text = await fs.readFile(path, "utf8").catch(() => null);
     if (!text) return;
@@ -609,7 +798,15 @@ export default class Spaces extends View {
       return;
     }
     const list = Array.isArray(data.projects) ? data.projects : [];
-    const next = { ...data, projects: list.filter((p) => typeof p?.folder !== "string" || expand(p.folder) !== folder) };
+    const key = projectKey(machine, folder);
+    const next = {
+      ...data,
+      projects: list.filter((p) => {
+        if (typeof p?.folder !== "string") return true;
+        const m = typeof p?.machine === "string" && p.machine ? p.machine : null;
+        return projectKey(m, m ? trimmed(p.folder) : expand(p.folder)) !== key;
+      }),
+    };
     try {
       await writeTextFile(path, `${JSON.stringify(next, null, 2)}\n`, text);
     } catch (e) {
@@ -617,12 +814,19 @@ export default class Spaces extends View {
       return;
     }
     this.projects = parseProjects(next);
+    if (this.itemOrder.includes(key)) {
+      this.itemOrder = this.itemOrder.filter((k) => k !== key);
+      localStorage.setItem("projects.order", JSON.stringify(this.itemOrder));
+    }
     cx.notify();
   }
 
   closedProjects() {
-    const open = new Set(spaces().filter((s) => s.machine == null).map((s) => this.places.get(s.id)));
-    return this.projects.filter((p) => !open.has(p.folder));
+    const open = new Set(spaces().flatMap((s) => {
+      const m = s.machine ?? null;
+      return [this.places.get(s.id), s.folder ? trimmed(s.folder) : ""].filter(Boolean).map((f) => projectKey(m, f));
+    }));
+    return this.projects.filter((p) => !open.has(projectKey(p.machine, p.folder)));
   }
 
   hovering(id, cx, on) {
@@ -639,7 +843,9 @@ export default class Spaces extends View {
   }
 
   sessionTarget(w) {
-    return { space: w.id, folder: this.projects.find((p) => p.folder === this.places.get(w.id))?.folder ?? (w.folder || undefined), name: w.name };
+    const m = w.machine ?? null;
+    const saved = this.projects.find((p) => p.machine === m && p.folder === this.places.get(w.id));
+    return { space: w.id, folder: saved?.folder ?? (w.folder || undefined), name: w.name, machine: m };
   }
 
   sessionMenu(target) {
@@ -659,21 +865,61 @@ export default class Spaces extends View {
       .child(svg("assets/plus.svg").size(13).text_color(this.hoverGear === id ? t.foreground : t.dim));
   }
 
-  closedRow(p, t) {
-    const id = `project-${p.folder}`;
-    return h_flex()
-      .id(id)
-      .px(8)
-      .h(30)
-      .flex_none()
-      .rounded(8)
-      .items_center()
-      .gap(9)
-      .hover(s => s.bg(t.hover))
-      .on_mouse_down("right", () => openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 200, height: 60, props: { tab: "closed-project", target: { folder: p.folder } } }))
-      .child(projectIcon(t.dim, false))
-      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(p.name))
-      .child(this.plus(`plus-${id}`, t, { folder: p.folder, name: p.name }));
+  projectDrop(el, itemKey, t, onClick) {
+    const dragFrom = this.dragItem === null ? -1 : this.visibleOrder.indexOf(this.dragItem);
+    const myIndex = this.visibleOrder.indexOf(itemKey);
+    return el
+      .relative()
+      .when(this.dragItem === itemKey && this.overItem !== itemKey, (el) => el.opacity(0.5))
+      .when(this.dragItem !== null && this.overItem === itemKey && this.dragItem !== itemKey && dragFrom !== -1 && myIndex !== -1, (el) => el.child(
+        div().absolute().left(0).right(0).h(2).bg(t.accent)
+          .when(dragFrom < myIndex, (line) => line.bottom(0))
+          .when(dragFrom > myIndex, (line) => line.top(0)),
+      ))
+      .on_mouse_down("left", () => {
+        this.dragItem = itemKey;
+        this.overItem = itemKey;
+      })
+      .on_mouse_move((_e, cx) => {
+        if (this.dragItem !== null && this.overItem !== itemKey) {
+          this.overItem = itemKey;
+          cx.notify();
+        }
+      })
+      .on_mouse_up("left", (_e, cx) => {
+        const from = this.dragItem;
+        const over = this.overItem;
+        this.dragItem = null;
+        this.overItem = null;
+        if (from !== null && over === itemKey && from !== itemKey) this.moveItem(from, itemKey, cx);
+        else if (from === itemKey && onClick) onClick(cx);
+        cx.notify();
+      });
+  }
+
+  closedRow(p, itemKey, t) {
+    const id = `project-${p.machine ?? "local"}-${p.folder}`;
+    const remote = Boolean(p.machine);
+    const online = this.isOnline(p.machine);
+    return this.projectDrop(
+      h_flex()
+        .id(id)
+        .px(8)
+        .h(30)
+        .flex_none()
+        .rounded(8)
+        .items_center()
+        .gap(9)
+        .when(remote && !online, (el) => el.tooltip(`${p.machine} · offline`))
+        .hover(s => s.bg(t.hover))
+        .on_mouse_down("right", () => openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 200, height: 90, props: { tab: "closed-project", target: { folder: p.folder, machine: p.machine, name: p.name } } }))
+        .child(projectIcon(t.dim, false, remote, online, t))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(p.name))
+        .when(remote, (el) => el.child(div().flex_none().max_w(84).truncate().text_size(11.5).text_color(t.dim).child(p.machine)))
+        .child(this.plus(`plus-${id}`, t, { folder: p.folder, name: p.name, machine: p.machine })),
+      itemKey,
+      t,
+    );
   }
 
   chevron(key, open, t) {
@@ -851,12 +1097,12 @@ export default class Spaces extends View {
   // branch goes when the name already says it (a worktree is named after its branch),
   // and master/main go: nearly every space is on one. When the row is full, it
   // and the name both start from their text's width and give way in proportion.
-  gitTail(g, tree, name, t) {
-    const raw = g.branch ?? "detached";
+  gitTail(g, tree, name, machine, t) {
+    const raw = g?.branch ?? "";
     const same = (a) => a.toLowerCase() === name.toLowerCase();
-    const branch = same(raw) || raw === "master" || raw === "main" ? "" : raw;
-    const repo = tree || same(g.name) ? "" : g.name;
-    const where = [repo, branch].filter(Boolean).join(" \u00b7 ");
+    const branch = !raw || same(raw) || raw === "master" || raw === "main" ? "" : raw;
+    const repo = !g || tree || same(g.name) ? "" : g.name;
+    const where = [machine, repo, branch].filter(Boolean).join(" \u00b7 ");
     return h_flex()
       .flex_auto()
       .min_w(where ? SIDE_MIN : 0)
@@ -868,7 +1114,7 @@ export default class Spaces extends View {
       .when(Boolean(where), (el) => el.child(div().min_w(0).truncate().child(where)));
   }
 
-  row({ w, i, g, tree }, t) {
+  row({ w, i, g, tree }, t, itemKey = null) {
     const fromIndex = this.pressed === null ? -1 : spaces().findIndex(s => s.id === this.pressed);
     const colors = shared("space.colors") ?? {};
     const color = colors[w.id] ?? "ansi6";
@@ -876,8 +1122,10 @@ export default class Spaces extends View {
     const mine = this.byProject.get(w.id) ?? [];
     const key = `space:${w.id}`;
     const open = !this.closed.has(key);
+    const remote = Boolean(w.machine);
+    const online = this.isOnline(w.machine);
     const top = open ? null : mostUrgent(mine.flatMap(e => [e.tab.status, ...e.subs.map(s => kidStatus(s.t, this.listed))]));
-    const head = v_flex()
+    let head = v_flex()
       .relative()
       .id(`space-${w.id}`)
       .px(8)
@@ -885,36 +1133,8 @@ export default class Spaces extends View {
       .flex_none()
       .justify_center()
       .rounded(8)
+      .when(remote && !online, (el) => el.tooltip(`${w.machine} · offline`))
       .hover((s) => s.bg(t.hover))
-      .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
-      .when(this.pressed !== null && this.over === w.id && this.pressed !== w.id, (el) => el.child(
-        div().absolute().left(0).right(0).h(2).bg(t.accent)
-          .when(fromIndex < i, line => line.bottom(0))
-          .when(fromIndex > i, line => line.top(0)),
-      ))
-      .on_mouse_down("left", () => {
-        this.pressed = w.id;
-        this.over = w.id;
-      })
-      .on_mouse_move((_e, cx) => {
-        const source = spaces().find(s => s.id === this.pressed);
-        const over = source && (source.machine ?? null) === (w.machine ?? null) ? w.id : null;
-        if (this.pressed !== null && this.over !== over) {
-          this.over = over;
-          cx.notify();
-        }
-      })
-      .on_mouse_up("left", (_e, cx) => {
-        const from = this.pressed;
-        const over = this.over;
-        this.pressed = null;
-        this.over = null;
-        if (from !== null && over === w.id && from !== w.id) {
-          const index = spaces().findIndex(s => s.id === w.id);
-          if (index !== -1) run("space.move", { id: from, index: index + 1 });
-        } else if (from === w.id && mine.length) this.toggle(key, cx);
-        cx.notify();
-      })
       .on_mouse_down("right", () => this.menu(w))
       .on_hover((on, cx) => { if (!on) this.hoverGear = null; this.hovering(w.id, cx, on); })
       .child(
@@ -922,13 +1142,49 @@ export default class Spaces extends View {
           .gap(9)
           .items_center()
           .when(Boolean(tree), el => el.pl(22).child(leadMark(t, top, svg("mods/workspace-chrome/branch.svg").size(13).flex_none().text_color(t.dim), 13)))
-          .when(!tree, el => el.child(leadMark(t, top, projectIcon(fill, open), 18)))
+          .when(!tree, el => el.child(leadMark(t, top, projectIcon(fill, open, remote, online, t), 18)))
           .child(h_flex().flex_initial().min_w(SIDE_MIN).gap(4).items_center()
             .child(div().flex_initial().min_w(0).truncate().text_color(t.foreground).child(w.name))
             .when(mine.length > 0, el => el.child(this.chevron(key, open, t))))
-          .child(g ? this.gitTail(g, tree, w.name, t) : div().flex_1())
+          .child(g || w.machine ? this.gitTail(g, tree, w.name, w.machine, t) : div().flex_1())
           .child(this.plus(`plus-${w.id}`, t, this.sessionTarget(w))),
       );
+    if (itemKey !== null) {
+      head = this.projectDrop(head, itemKey, t, (cx) => { if (mine.length) this.toggle(key, cx); });
+    } else {
+      head = head
+        .when(this.pressed === w.id && this.over !== w.id, (el) => el.opacity(0.5))
+        .when(this.pressed !== null && this.over === w.id && this.pressed !== w.id, (el) => el.child(
+          div().absolute().left(0).right(0).h(2).bg(t.accent)
+            .when(fromIndex < i, line => line.bottom(0))
+            .when(fromIndex > i, line => line.top(0)),
+        ))
+        .on_mouse_down("left", () => {
+          this.pressed = w.id;
+          this.over = w.id;
+        })
+        .on_mouse_move((_e, cx) => {
+          const sp = spaces(), ps = panes();
+          const source = sp.find(s => s.id === this.pressed);
+          const sg = source ? this.git[where(source, ps)] : null;
+          const over = source && sg?.linked && g?.linked && sg.repo === g.repo ? w.id : null;
+          if (this.pressed !== null && this.over !== over) {
+            this.over = over;
+            cx.notify();
+          }
+        })
+        .on_mouse_up("left", (_e, cx) => {
+          const from = this.pressed;
+          const over = this.over;
+          this.pressed = null;
+          this.over = null;
+          if (from !== null && over === w.id && from !== w.id) {
+            const index = spaces().findIndex(s => s.id === w.id);
+            if (index !== -1) run("space.move", { id: from, index: index + 1 });
+          } else if (from === w.id && mine.length) this.toggle(key, cx);
+          cx.notify();
+        });
+    }
     if (!mine.length || !open) return head;
     return v_flex().flex_none().gap(2).pb(4).child(head).children(mine.map((e) => this.tabRow(w, e, tabX(tree), t)));
   }
@@ -1038,12 +1294,12 @@ export default class Spaces extends View {
         .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover))
           .tooltip(current ? "New session" : "Add project")
           .on_hover((h, cx) => this.hoverIcon("space-new", h, cx))
-          .on_click((_e, cx) => (current ? this.sessionMenu(this.sessionTarget(current)) : this.addProject(cx)))
+          .on_click(() => (current ? this.sessionMenu(this.sessionTarget(current)) : openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 280, height: 260, props: { tab: "add-project" } })))
           .child(svg(current ? "assets/plus.svg" : "assets/folder-plus-corner.svg").size(14).text_color(this.hoverGear === "space-new" ? t.foreground : t.muted)))))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pt(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.
         .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
-        .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.dragTab = null; this.dragSpace = null; this.overTab = null; cx.notify(); })
+        .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.over = null; this.dragItem = null; this.overItem = null; this.dragTab = null; this.dragSpace = null; this.overTab = null; cx.notify(); })
         .children(list));
   }
 }

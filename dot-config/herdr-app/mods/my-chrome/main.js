@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { exec, theme, run, props, window, shared, setShared, updates, layout, settings, readTextFile, writeTextFile, spaces, panes, focused } from "herdr";
+import { exec, theme, run, props, window, shared, setShared, updates, layout, settings, readTextFile, writeTextFile, spaces, panes, focused, openOverlay } from "herdr";
 
 const AWAKE_PID = "caffeinate.pid";
 const SETTINGS = "$HOME/.config/herdr-app/settings.json";
@@ -139,7 +139,11 @@ export default class WorkspaceChrome extends View {
     return h_flex().size_full().bg(t.canvas).pl(collapsed ? 6 : 14).pr(10).gap(4).items_center().text_size(13.5)
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(76))
       .when(!collapsed, el => el.child(div().flex_1()))
-      .when(!collapsed, el => el.child(this.button("add-project", (c) => svg("assets/folder-plus-corner.svg").size(15).text_color(c), () => run("my-spaces.add"))
+      .when(!collapsed, el => el.child(this.button("add-project", (c) => svg("assets/folder-plus-corner.svg").size(15).text_color(c), (_e, cx) => {
+        this.hoverId = null;
+        cx.notify();
+        openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 280, height: 260, props: { tab: "add-project" } });
+      })
         .tooltip("Add project")))
       .when(!collapsed, el => el.child(this.button("keep-awake", (c) => svg("assets/coffee.svg").size(15).text_color(this.awake ? (settings().dark ? t.ansi3 : t.accent) : c), (_e, cx) => this.toggleAwake(cx))
         .tooltip(this.awake ? "Keep awake: on" : "Keep awake")))
@@ -147,7 +151,11 @@ export default class WorkspaceChrome extends View {
         .tooltip(DIFF_TAB)))
       .when(!collapsed, el => el.child(this.button("dark-mode", (c) => svg(settings().dark ? "assets/sun.svg" : "assets/moon.svg").size(15).text_color(c), () => this.toggleDark())
         .tooltip(settings().dark ? "Light mode" : "Dark mode")))
-      .when(!collapsed, el => el.child(this.button("settings", (c) => svg("assets/settings.svg").size(15).text_color(c), () => run("app.settings")).relative()
+      .when(!collapsed, el => el.child(this.button("settings", (c) => svg("assets/settings.svg").size(15).text_color(c), (_e, cx) => {
+        this.hoverId = null;
+        cx.notify();
+        run("app.settings");
+      }).relative()
         .when(Boolean(updates().app.ready), el => el.child(div().size(6).rounded_full().bg(t.accent).absolute().top(4).right(4)))))
       // On the macOS rail the traffic lights fill the row; the agents list's » unfolds it.
       .when(!(collapsed && window()?.platform === "macos"), el => el.child(this.button("sidebar-toggle", (c) => svg(collapsed ? "assets/panel-left-open.svg" : "assets/panel-left-close.svg").size(15).text_color(c), toggleSidebar)));

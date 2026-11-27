@@ -4,7 +4,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, notify, knownAgents, shared, setShared } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, hc, notify, knownAgents, shared, setShared } from "herdr";
 
 const KNOWN = "new-menu.agents";
 
@@ -22,18 +22,27 @@ async function checkout(folder, on) {
   return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
 }
 
-function items(p, git, agents = []) {
+function items(p, git, agents = [], machines = []) {
   p = p ?? {};
   const tg = p.target ?? {};
   switch (p.tab) {
+    case "add-project": {
+      const list = [...machines].sort((a, b) => a.name.localeCompare(b.name));
+      return [
+        ["Local folder", "project.add-local", {}, "folder"],
+        ...list.map((m) => [`Remote folder: ${m.name}`, "project.add-remote", { machine: m.name }, "server"]),
+        ["Add SSH machine", "machine.add", {}, "plus"],
+      ];
+    }
     case "project": {
       const folder = tg.folder ? { folder: tg.folder } : {};
+      const machine = { machine: tg.machine ?? "" };
       const start = (a) => tg.space
         ? ["tab.new", { space: tg.space, ...folder, ...(a ? { name: a.name, argv: a.run } : {}) }]
-        : ["space.new", { ...folder, name: tg.name, ...(a ? { argv: a.run } : {}) }];
+        : ["space.new", { ...folder, ...machine, name: tg.name, ...(a ? { argv: a.run } : {}) }];
       return [
         ["Terminal", ...start(null), "shell"],
-        ...agents.filter((a) => a.installed && !/antigravity/i.test(`${a.key} ${a.name}`)).map((a) => [a.name, ...start(a), a]),
+        ...agents.filter((a) => a.installed).map((a) => [a.name, ...start(a), a]),
       ];
     }
     case "pane": {
@@ -67,7 +76,10 @@ function items(p, git, agents = []) {
       ];
     }
     case "closed-project":
-      return [["Remove project", "project.remove", { folder: tg.folder }]];
+      return [
+        ["Rename project", "project.rename", { folder: tg.folder, machine: tg.machine ?? null, name: tg.name ?? "" }],
+        ["Remove project", "project.remove", { folder: tg.folder, machine: tg.machine ?? null }],
+      ];
     case "pane-close":
       return [
         ["Rename pane", "pane.rename", { pane: tg.pane }],
@@ -111,6 +123,9 @@ function menuIcon(command) {
 function leadIcon(it, t) {
   const a = it[3];
   if (a?.icon) return a.tint ? svg(a.icon).size(16).flex_none().text_color(t.muted) : image(a.icon).size(16).flex_none();
+  if (a === "folder") return svg("assets/folder.svg").size(16).flex_none().text_color(t.muted);
+  if (a === "server") return svg("mods/workspace-chrome/server.svg").size(16).flex_none().text_color(t.muted);
+  if (a === "plus") return svg("mods/workspace-chrome/plus.svg").size(16).flex_none().text_color(t.muted);
   return svg(a === "shell" ? "icons/shell.svg" : menuIcon(it[1])).size(16).flex_none().text_color(t.muted);
 }
 
@@ -129,15 +144,32 @@ export default class Menu extends View {
     this.keyed = false;
     this.git = null;
     this.agents = [];
+    this.machines = [];
     this.handle = cx.focus_handle();
     this.handle.focus();
     const p = props();
     if (p?.tab === "project") {
-      this.agents = shared(KNOWN)?.[""] ?? [];
+      const tg = p.target ?? {};
+      const machine = tg.machine ?? (tg.space ? spaces().find((s) => s.id === tg.space)?.machine ?? null : null);
+      const key = machine ?? "";
+      this.agents = shared(KNOWN)?.[key] ?? [];
       cx.spawn(async (cx) => {
         try {
-          this.agents = await knownAgents({ on: null });
-          setShared(KNOWN, { ...shared(KNOWN), "": this.agents });
+          this.agents = await knownAgents({ on: machine });
+          setShared(KNOWN, { ...shared(KNOWN), [key]: this.agents });
+        } catch {}
+        cx.notify();
+      });
+    }
+    if (p?.tab === "add-project") {
+      this.machines = shared("machines.list") ?? [];
+      cx.spawn(async (cx) => {
+        try {
+          const r = await hc(["machine", "ls", "--json"]);
+          if (r.code === 0) {
+            this.machines = (JSON.parse(r.stdout).machines ?? []).filter((m) => !m.temporary);
+            setShared("machines.list", this.machines);
+          }
         } catch {}
         cx.notify();
       });
@@ -152,13 +184,46 @@ export default class Menu extends View {
   }
 
   choose(i, cx) {
-    const it = items(props(), this.git, this.agents)[i];
+    const it = items(props(), this.git, this.agents, this.machines)[i];
     if (!it) return;
     if (it[1] === "pull") return this.pull(it[2].id, cx);
     if (it[1] === "history") return this.history(it[2].id);
+    if (it[1] === "project.add-local") {
+      closeOverlay(props()?.overlay);
+      return run("my-spaces.add");
+    }
+    if (it[1] === "project.add-remote") {
+      closeOverlay(props()?.overlay);
+      return openOverlay({
+        mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 214,
+        props: {
+          title: `Add folder on ${it[2].machine}`,
+          field: "Folder path",
+          value: "~",
+          hint: "Path on the remote server (for example ~/my-app or /srv/api).",
+          confirm: "Add",
+          shared: { key: "projects.addRemote", command: "my-spaces.add-remote", extra: { machine: it[2].machine } },
+        },
+      });
+    }
+    if (it[1] === "machine.add") {
+      closeOverlay(props()?.overlay);
+      return openOverlay({ mod: "machine-add", kind: "dialog", width: 560 });
+    }
+    if (it[1] === "project.rename") {
+      closeOverlay(props()?.overlay);
+      return openOverlay({
+        mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 192,
+        props: {
+          title: "Rename project",
+          value: it[2].name ?? "",
+          shared: { key: "projects.rename", command: "my-spaces.rename-project", extra: { folder: it[2].folder, machine: it[2].machine ?? null } },
+        },
+      });
+    }
     if (it[1] === "project.remove") {
       closeOverlay(props()?.overlay);
-      setShared("projects.remove", it[2].folder);
+      setShared("projects.remove", it[2]);
       run("my-spaces.remove");
       return;
     }
@@ -184,7 +249,17 @@ export default class Menu extends View {
     const tab = command === "tab.rename";
     const item = tab ? spaces().flatMap((s) => s.tabs ?? []).find((x) => x.id === id) : spaces().find((s) => s.id === id);
     closeOverlay(props()?.overlay);
-    openOverlay({ mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 192, props: { title: tab ? "Rename tab" : "Rename project", value: item?.named ? item.name : "", command: { name: command, args: { id } } } });
+    if (!tab) {
+      return openOverlay({
+        mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 192,
+        props: {
+          title: "Rename project",
+          value: item?.named ? item.name : "",
+          shared: { key: "projects.rename", command: "my-spaces.rename-project", extra: { id, folder: item ? place(item) : null, machine: item?.machine ?? null } },
+        },
+      });
+    }
+    openOverlay({ mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 192, props: { title: "Rename tab", value: item?.named ? item.name : "", command: { name: command, args: { id } } } });
   }
 
   history(id) {
@@ -224,7 +299,7 @@ export default class Menu extends View {
 
   render(cx) {
     const t = theme();
-    const list = items(props(), this.git, this.agents);
+    const list = items(props(), this.git, this.agents, this.machines);
     return v_flex()
       .id("menu")
       .track_focus(this.handle)
@@ -245,7 +320,7 @@ export default class Menu extends View {
       .children(
         list.map((it, i) =>
           v_flex()
-            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "terminal.kill" || it[1] === "app.help" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.pt(6))
+            .when(i > 0 && (it[1].endsWith(".close") || it[1] === "terminal.kill" || it[1] === "project.remove" || it[1] === "app.help" || it[1] === "machine.add" || (it[1] === "app.theme" && list[i - 1][1] !== "app.theme")), el => el.pt(6))
             .child(h_flex()
             .id(`mi-${i}`)
             .relative()
@@ -261,8 +336,8 @@ export default class Menu extends View {
             .child(div().absolute().top(0).left(0).right(0).bottom(0).rounded(6).bg(t.border)
               .opacity(i === this.hovered || (this.keyed && i === this.at) ? 1 : 0).transition("opacity", { duration: 120, easing: "ease-out" }))
             .child(leadIcon(it, t))
-            .child(div().flex_1().child(it[1] === "pull" && this.pulling ? "Pulling..." : it[0]))
-            .child(div().text_size(12).text_color(t.dim).child(props()?.tab === "project" ? "" : shortcut(it[1], it[2])))),
+            .child(div().flex_1().min_w(0).truncate().child(it[1] === "pull" && this.pulling ? "Pulling..." : it[0]))
+            .child(div().text_size(12).text_color(t.dim).child(props()?.tab === "project" || props()?.tab === "add-project" ? "" : shortcut(it[1], it[2])))),
         ),
       );
   }

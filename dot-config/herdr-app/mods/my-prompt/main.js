@@ -1,7 +1,7 @@
 // A text prompt. Enter saves, Esc cancels.
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { run, hc, props, closeOverlay, theme } from "herdr";
+import { run, hc, props, closeOverlay, theme, setShared } from "herdr";
 
 export default class Prompt extends View {
   init(_props, cx) {
@@ -21,6 +21,10 @@ export default class Prompt extends View {
   submit() {
     const p = props();
     closeOverlay(p.overlay);
+    if (p.shared) {
+      setShared(p.shared.key, { ...(p.shared.extra ?? {}), value: this.text.trim() });
+      return run(p.shared.command);
+    }
     if (p.label) return hc(["label", p.label.terminal, `${p.label.key}=${this.text.trim()}`]);
     run(p.command.name, { ...(p.command.args ?? {}), name: this.text });
   }
@@ -41,11 +45,11 @@ export default class Prompt extends View {
       .size_full().p(18).rounded(12).border_1().border_color(t.border).bg(t.popover).text_color(t.foreground)
       .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child((p.title ?? "").replace(/^./, (c) => c.toUpperCase())))
         .child(div().id("pm-close").size(26).flex().items_center().justify_center().rounded(6).cursor_pointer().hover(s => s.bg(t.hover)).tooltip("Close").on_click(() => closeOverlay(p.overlay)).child(svg("mods/workspace-chrome/x.svg").size(14).text_color(t.muted))))
-      .child(label("Name"))
+      .child(label(p.field ?? "Name"))
       .child(Input.new(this.input).h(36).px(10).rounded(9).border_1().border_color(this.inputFocused ? t.accent : t.input).bg(t.background).text_size(12.8).text_color(t.foreground))
       .when(Boolean(p.hint), el => el.child(div().pt(6).text_size(11.5).text_color(t.dim).child(p.hint)))
       .child(h_flex().pt(20).gap(8).justify_end()
         .child(button("pm-cancel", "Cancel", false, () => closeOverlay(p.overlay)))
-        .child(button("pm-save", "Save", true, () => this.submit())));
+        .child(button("pm-save", p.confirm ?? "Save", true, () => this.submit())));
   }
 }
