@@ -54,6 +54,7 @@ const RAIL_CELL = 32;
 // stays readable instead of turning into an ellipsis next to a long branch.
 const SIDE_MIN = 48;
 const railCell = (el) => h_flex().flex_none().justify_center().child(el);
+const railDivider = (t) => h_flex().h(11).flex_none().justify_center().items_center().child(div().h(1).w(20).bg(t.border));
 const where = (s, ps) => JSON.stringify([s.machine ?? null, place(s, ps)]);
 const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
@@ -1254,7 +1255,7 @@ export default class Spaces extends View {
       return [this.railIcon(w, `tab-${tab.id}`, item.program, tab.status, here, `${w.name} · ${item.name}`, () => run("tab.select", { id: tab.id }), t, tab)];
     });
     return railCell(v_flex().flex_none().gap(2)
-      .when(i > 0, (el) => el.child(h_flex().h(11).flex_none().justify_center().items_center().child(div().h(1).w(20).bg(t.border))))
+      .when(i > 0, (el) => el.child(railDivider(t)))
       .children(cells));
   }
 
@@ -1287,6 +1288,7 @@ export default class Spaces extends View {
       if (this.activeAt >= 0) this.scroll.scroll_to_item(this.activeAt);
     }
     return v_flex().size_full().min_h(0).rounded(10).border_1().border_color(t.border).bg(t.chrome).text_size(13)
+      .when(collapsed, el => el.pt(6))
       .when(collapsed, el => el.child(h_flex().h(31).flex_none().items_center().justify_center()
         .child(div().id("expand").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover))
           .tooltip("Expand sidebar").on_hover((h, cx) => this.hoverIcon("expand", h, cx)).on_click(toggleSidebar).child(svg("assets/panel-left-open.svg").size(15).text_color(this.hoverGear === "expand" ? t.foreground : t.muted)))))
@@ -1296,7 +1298,8 @@ export default class Spaces extends View {
           .on_hover((h, cx) => this.hoverIcon("space-new", h, cx))
           .on_click((_e, cx) => (current ? this.sessionMenu(this.sessionTarget(current)) : this.machines.length ? openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 280, height: 260, props: { tab: "add-project" } }) : this.addProject(cx)))
           .child(svg(current ? "assets/plus.svg" : "assets/folder-plus-corner.svg").size(14).text_color(this.hoverGear === "space-new" ? t.foreground : t.muted)))))
-      .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pt(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
+      .when(collapsed, el => el.child(railDivider(t)))
+      .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pt(collapsed ? 2 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.
         .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.over = null; this.dragItem = null; this.overItem = null; this.dragTab = null; this.dragSpace = null; this.overTab = null; cx.notify(); })
