@@ -1271,7 +1271,7 @@ export default class Spaces extends View {
       if (item.rows.length > 1) {
         return item.rows.map((r, i) => this.railIcon(w, `pane-${r.pane.pane}`, r.pane.program, r.pane.status, here && r.pane.focused, `${w.name} · ${paneLabel(r.pane, tab, i + 1)}`, () => run("pane.focus", { pane: r.pane.pane }), () => run("pane.close", { pane: r.pane.pane }), t, tab));
       }
-      return [this.railIcon(w, `tab-${tab.id}`, item.program, tab.status, here, `${w.name} · ${item.name}`, () => run("tab.select", { id: tab.id }), () => run("tab.close", { id: tab.id }), t, tab)];
+      return [this.railIcon(w, `tab-${tab.id}`, item.program, tab.status, here, `${w.name} · ${item.name}`, () => run("tab.select", { id: tab.id }), () => run("tab.close", { id: tab.id, confirmed: true }), t, tab)];
     });
     return railCell(v_flex().flex_none().gap(2)
       .when(i > 0, (el) => el.child(railDivider(t)))
