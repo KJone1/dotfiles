@@ -377,8 +377,9 @@ class ReviewNotes {
     this.copied = false;
     this.handle = cx.focus_handle();
     if (this.info.choices?.length) {
-      this.anchor = this.info.choices[this.info.choices.length - 1];
-      this.input = TextareaState.new({ placeholder: "Feedback on this line" });
+      this.edit = this.info.editNote ?? null;
+      this.anchor = this.edit?.anchor ?? this.info.choices[this.info.choices.length - 1];
+      this.input = TextareaState.new({ placeholder: "Feedback on this line", ...(this.edit ? { value: this.edit.body } : {}) });
       this.input.on("change", (_e, cx) => cx.notify());
       this.input.on("submit", (e) => { if (e.secondary) this.save(); });
       this.input.focus();
@@ -400,13 +401,17 @@ class ReviewNotes {
   save() {
     const body = this.input.value().trim();
     if (!body) return;
-    const note = {
-      id: Date.now().toString(36) + Math.random().toString(36).slice(2),
-      body,
-      anchor: this.anchor,
-      path: this.info.path,
-    };
-    this.setNotes([...this.notes(), note]);
+    if (this.edit) {
+      this.setNotes(this.notes().map((n) => n.id === this.edit.id ? { ...n, body, anchor: this.anchor } : n));
+    } else {
+      const note = {
+        id: Date.now().toString(36) + Math.random().toString(36).slice(2),
+        body,
+        anchor: this.anchor,
+        path: this.info.path,
+      };
+      this.setNotes([...this.notes(), note]);
+    }
     closeOverlay(this.id);
   }
 
@@ -440,12 +445,14 @@ class ReviewNotes {
       .child(this.closeButton(t));
     if (this.input) {
       const a = this.anchor;
-      return panel.child(header("Add review note"))
+      return panel.child(header(this.edit ? "Edit review note" : "Add review note"))
         .child(h_flex().gap(6).items_center().child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(i.path))
           .child(div().text_size(11).text_color(t.dim).child(`${a.side === "new" ? "added" : "removed"} line ${a.line}`)))
         .child(div().truncate().text_size(11.5).text_color(t.dim).child(a.text || "(empty line)"))
         .child(Textarea.new(this.input).flex_1().min_h(52).px(8).py(6).border_1().border_color(t.input).rounded(6).bg(t.background))
-        .child(h_flex().gap(8).justify_end()
+        .child(h_flex().gap(8).items_center()
+          .when(Boolean(this.edit), (e) => e.child(this.button("note-remove", "Remove", t, (_e, cx) => { this.drop(this.edit.id, cx); closeOverlay(this.id); })))
+          .child(div().flex_1())
           .child(this.button("note-cancel", "Cancel", t, () => closeOverlay(this.id)))
           .child(this.button("note-save", "Save note", t, () => this.save(), Boolean(this.input.value().trim()), true)));
     }
@@ -861,7 +868,7 @@ export default class MyDiff extends View {
     return `${this.repoKey()}|${path}`;
   }
 
-  openNotes(choices) {
+  openNotes(choices, editNote = null) {
     if (!this.root) return;
     openOverlay({
       mod: "my-diff",
@@ -874,6 +881,7 @@ export default class MyDiff extends View {
           root: this.root,
           branch: this.branch,
           ...(choices ? { choices, path: this.open } : {}),
+          ...(editNote ? { editNote } : {}),
         },
       },
     });
@@ -881,7 +889,14 @@ export default class MyDiff extends View {
 
   noteAt(side, line) {
     const anchor = this.doc?.anchors?.get(side + line);
-    if (anchor) this.openNotes([anchor]);
+    if (!anchor) return;
+    const notes = (shared(NOTES_SHARED) ?? {})[this.repoKey()] ?? [];
+    const existing = notes.find((n) => {
+      if (n.path !== this.open) return false;
+      const m = relocateAnchor(n.anchor, this.doc.anchors);
+      return m ? (m.side === side && m.line === line) : (n.anchor.side === side && n.anchor.line === line);
+    });
+    this.openNotes([anchor], existing ?? null);
   }
 
   isViewed(file) {
