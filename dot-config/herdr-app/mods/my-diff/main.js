@@ -1074,13 +1074,10 @@ export default class MyDiff extends View {
     return div().w(v.gutter).flex_none().pr(6).text_right().text_color(v.t.dim).child(n === undefined || n === null ? "" : String(n));
   }
 
-  noteButton(id, side, line, noted, v) {
+  noteButton(id, noted, v) {
     return div().id(id).w(20).h_full().flex_none().flex().items_center().justify_center().rounded(4).cursor_pointer()
       .text_color(noted ? v.t.accent : v.t.dim)
       .hover((s) => s.bg(v.t.hover).text_color(v.t.foreground))
-      .tooltip("Add review note")
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { cx.stop_propagation(); this.noteAt(side, line); })
       .child(svg("assets/square-pen.svg").size(12).flex_none());
   }
 
@@ -1095,7 +1092,7 @@ export default class MyDiff extends View {
     const line = row.kind === "-" ? row.old : row.kind === "+" ? row.next : null;
     const noted = Boolean(side && v.noted.has(`${side}:${line}`));
     return h_flex().w_full().h(v.height).flex_none().items_center().when(Boolean(bg), (e) => e.bg(bg))
-      .child(side ? this.noteButton(`note-u-${side}-${line}`, side, line, noted, v) : div().w(20).flex_none())
+      .child(side ? this.noteButton(`note-u-${side}-${line}`, noted, v) : div().w(20).flex_none())
       .child(this.lineNumber(row.old, v))
       .child(this.lineNumber(row.next, v))
       .child(div().w(14).flex_none().text_center().text_color(signColor).child(sign))
@@ -1113,7 +1110,7 @@ export default class MyDiff extends View {
       const changed = side.kind === "+" || side.kind === "-";
       const noted = changed && v.noted.has(`${tag}:${side.n}`);
       return el.when(Boolean(bg), (e) => e.bg(bg))
-        .child(changed ? this.noteButton(`note-s-${tag}-${side.n}`, tag, side.n, noted, v) : div().w(20).flex_none())
+        .child(changed ? this.noteButton(`note-s-${tag}-${side.n}`, noted, v) : div().w(20).flex_none())
         .child(this.lineNumber(side.n, v)).child(this.diffText(side, v));
     };
     return h_flex().w_full().h(v.height).flex_none().child(half(row.left, "old")).child(div().w(1).h_full().flex_none().bg(v.t.border)).child(half(row.right, "new"));
@@ -1193,10 +1190,22 @@ export default class MyDiff extends View {
       (range) => rows.slice(range.start, range.end).map((row) => side ? this.splitRow(row, style) : this.unifiedRow(row, style)))
       .track_scroll(this.scroll).size_full()
       .on_item_click((key, cx) => {
-        const row = rows[Number(key)];
-        if (row?.kind === "gap") this.expandGap(this.doc, row, cx);
+        const row = rows[Number(key)], pos = this.downPos;
+        this.downPos = null;
+        if (row?.kind === "gap") { this.expandGap(this.doc, row, cx); return; }
+        if (!row || !pos) return;
+        if (side) {
+          const mid = (pos.w + 1) / 2;
+          if (pos.x <= 24 && (row.left?.kind === "-" || row.left?.kind === "+")) this.noteAt("old", row.left.n);
+          else if (pos.x >= mid && pos.x <= mid + 24 && (row.right?.kind === "+" || row.right?.kind === "-")) this.noteAt("new", row.right.n);
+        } else if (pos.x <= 24 && (row.kind === "-" || row.kind === "+")) {
+          this.noteAt(row.kind === "-" ? "old" : "new", row.kind === "-" ? row.old : row.next);
+        }
       });
     const minW = Math.max(300, this.longest * charWidth(size) + style.gutter * 2 + 54);
+    const wrap = (w) => div().id("my-diff-list-wrap").w_full().when(w > 0, (e) => e.min_w(w)).h_full()
+      .on_mouse_down("left", (e) => { this.downPos = { x: e.local_position.x / zoom(), w: e.bounds.width / zoom() }; })
+      .child(list);
     const diffPane = v_flex().flex_1().min_w(0).min_h(0)
       .child(h_flex().h(34).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border).text_size(12)
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(this.open ?? ""))
@@ -1212,8 +1221,8 @@ export default class MyDiff extends View {
           .child(this.barButton(t, "md-viewed", "Viewed", shownViewed, (cx) => this.toggleViewed(cx), shownViewed ? "Unmark viewed (V)" : "Mark viewed and go to next (V)", "assets/check.svg"))))
         .when(Boolean(this.root), (e) => e.child(this.barButton(t, "md-notes", repoNotes.length ? `Notes (${repoNotes.length})` : "Notes", false, () => this.openNotes(), "View and copy review notes"))))
       .child(div().flex_1().min_h(0).relative().when(Boolean(family), (e) => e.font_family(family)).text_size(size)
-        .child(side ? list : div().id("my-diff-x").size_full().overflow_x_scrollbar()
-          .child(div().w_full().min_w(minW).h_full().child(list)))
+        .child(side ? wrap(0) : div().id("my-diff-x").size_full().overflow_x_scrollbar()
+          .child(wrap(minW)))
         .child(Scrollbar.vertical("my-diff-rows").viewport_from_layout().absolute().inset_0())
         .when(!rows.length && Boolean(empty), (e) => e.child(div().absolute().inset_0().flex().items_center().justify_center().text_size(13).text_color(t.dim).child(empty)))
         .when(Boolean(this.doc?.cut), (e) => e.child(div().absolute().bottom(8).right(16).px(8).py(3).rounded(6).bg(t.raised).text_size(11).text_color(t.muted).child(`Only the first ${DIFF_MOST} lines are shown`))))
