@@ -3,7 +3,7 @@ import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle } fr
 import { spaces, machines, exec, readTextFile, watchFolder, theme, settings, window, shared, setShared, props, checking } from "herdr";
 
 const HEADER = "my-diff.header", ROOT = "my-diff.root", LAYOUT = "my-diff.layout", FOLD = "my-diff.fold", DETACHED = "detached HEAD", LOADING = "Loading changes…", NOT_A_REPO = "Not a git repository";
-const TREE_WIDTH = 340, TREE_MIN = 160, TREE_MAX_SHARE = 0.6, DIVIDER_HIT = 7, SPLIT_MIN_WIDTH = 760, MODE_KEY = "my-diff.mode";
+const TREE_WIDTH = 340, TREE_MIN = 160, TREE_MAX_SHARE = 0.6, DIVIDER_HIT = 7, SPLIT_MIN_WIDTH = 760, MODE_KEY = "my-diff.mode", VIEWED_KEY = "my-diff.viewed", VIEWED_MOST = 800;
 const CONTEXT = 3, WHOLE = 100000, GAP_LINES = 80, EXPANDED_LINES = 640;
 const READ_CONTEXT = 'git cat-file blob "$1" | LC_ALL=C awk -v first="$2" -v last="$3" \'NR >= first {print substr($0, 1, 8004)} NR == last {exit}\'';
 const zoom = () => Number(settings().zoom) || 1;
@@ -334,6 +334,7 @@ export default class MyDiff extends View {
     this.scroll = VirtualListScrollHandle.new();
     const savedMode = localStorage.getItem(MODE_KEY);
     this.mode = savedMode === "split" || savedMode === "unified" ? savedMode : "auto";
+    try { this.viewed = JSON.parse(localStorage.getItem(VIEWED_KEY) ?? "{}") ?? {}; } catch { this.viewed = {}; }
     const given = (props() ?? _props)?.folder;
     this.seed = typeof given === "string" ? given : "";
     if (checking()) return;
@@ -530,6 +531,7 @@ export default class MyDiff extends View {
         if (!this.current(context)) return;
         context.signature = signature; changed = true;
         this.root = root; this.on = on; this.hasHead = hasHead; this.files = files; this.loaded = true; this.limited = entries.length > 1000; this.error = null;
+        this.pruneViewed();
         this.branch = head.code === 0 ? head.stdout.trim() : DETACHED;
         this.worktrees = trees.code === 0 ? parseWorktrees(trees.stdout) : [];
         if (this.open && !files.some((f) => f.path === this.open)) { this.open = null; this.setLines([]); }
@@ -575,16 +577,23 @@ export default class MyDiff extends View {
       else if (!parsed.hunks.length && !parsed.note) parsed = { note: file.binary || parsed.binary ? "Binary file changed" : "No text diff available", hunks: [] };
     }
     if (!this.current(context) || this.whole !== whole) return false;
+    const sum = diffChangesHash(parsed);
+    const vk = this.viewKey(path);
+    if (this.viewed[vk] && this.viewed[vk].h !== sum) {
+      delete this.viewed[vk];
+      this.saveViewed();
+      counted = true;
+    }
     const rawKey = `${file.fresh ? "fresh" : "git"}\0${whole ? "whole" : "ctx"}\0${raw}`;
     let changed = counted;
-    if (this.open === path && rawKey !== this.linesText) { this.setParsed(parsed, rawKey, file); if (fresh) this.scroll.scroll_to_item(0, "top"); changed = true; }
+    if (this.open === path && rawKey !== this.linesText) { this.setParsed(parsed, rawKey, file, sum); if (fresh) this.scroll.scroll_to_item(0, "top"); changed = true; }
     if (counted) this.publish();
     return changed;
   }
 
   setLines(lines) {
     this.linesText = "";
-    this.doc = lines.length ? { unified: lines.map((text) => ({ kind: "", text })), split: lines.map((text) => ({ kind: "", text })), styles: new Map(), oneSided: true, note: lines.join("\n"), cut: false } : null;
+    this.doc = lines.length ? { sum: 5381, unified: lines.map((text) => ({ kind: "", text })), split: lines.map((text) => ({ kind: "", text })), styles: new Map(), oneSided: true, note: lines.join("\n"), cut: false } : null;
     this.longest = Math.max(0, ...(this.doc?.unified ?? []).map((row) => displayColumns(row.text)));
     this.gutterChars = 4;
   }
@@ -611,11 +620,12 @@ export default class MyDiff extends View {
     doc.split = split;
   }
 
-  setParsed(parsed, rawKey, file) {
+  setParsed(parsed, rawKey, file, sum) {
     this.linesText = rawKey;
     if (parsed.note) { this.setLines([parsed.note]); return; }
     const doc = {
       parsed,
+      sum,
       oldBlob: parsed.oldBlob ?? null,
       expanded: new Map(),
       unified: [],
@@ -682,6 +692,50 @@ export default class MyDiff extends View {
     this.mode = mode;
     localStorage.setItem(MODE_KEY, mode);
     cx.notify();
+  }
+
+  viewKey(path) {
+    return `${this.on ?? ""}|${this.root ?? ""}|${path}`;
+  }
+
+  isViewed(file) {
+    if (!file) return false;
+    const v = this.viewed[this.viewKey(file.path)];
+    return Boolean(v && v.a === (file.add ?? 0) && v.d === (file.del ?? 0));
+  }
+
+  saveViewed() {
+    const keys = Object.keys(this.viewed);
+    for (const k of keys.slice(0, Math.max(0, keys.length - VIEWED_MOST))) delete this.viewed[k];
+    localStorage.setItem(VIEWED_KEY, JSON.stringify(this.viewed));
+  }
+
+  pruneViewed() {
+    let any = false;
+    for (const file of this.files) {
+      const k = this.viewKey(file.path), v = this.viewed[k];
+      if (v && (v.a !== (file.add ?? 0) || v.d !== (file.del ?? 0))) { delete this.viewed[k]; any = true; }
+    }
+    if (any) this.saveViewed();
+  }
+
+  toggleViewed(cx) {
+    const file = this.files.find((f) => f.path === this.open);
+    if (!file || !this.doc) return;
+    const k = this.viewKey(file.path);
+    if (this.isViewed(file)) {
+      delete this.viewed[k];
+      this.saveViewed();
+      cx.notify();
+      return;
+    }
+    this.viewed[k] = { a: file.add ?? 0, d: file.del ?? 0, h: this.doc.sum };
+    this.saveViewed();
+    const ordered = this.tree().filter((r) => !r.dir).map((r) => r.file);
+    const at = ordered.findIndex((f) => f.path === file.path);
+    const next = [...ordered.slice(at + 1), ...ordered.slice(0, Math.max(0, at))].find((f) => !this.isViewed(f));
+    if (next) this.pick(next.path, cx);
+    else cx.notify();
   }
 
   diffLayout(diffWidth, size) {
@@ -861,25 +915,27 @@ export default class MyDiff extends View {
     return h_flex().w_full().h(v.height).flex_none().child(half(row.left)).child(div().w(1).h_full().flex_none().bg(v.t.border)).child(half(row.right));
   }
 
-  barButton(t, id, label, active, onClick, tip) {
-    return h_flex().id(id).flex_none().h(22).px(7).items_center().rounded(5).text_size(11).cursor_pointer()
+  barButton(t, id, label, active, onClick, tip, icon) {
+    return h_flex().id(id).flex_none().h(22).px(7).gap(4).items_center().rounded(5).text_size(11).cursor_pointer()
       .when(Boolean(tip), (e) => e.tooltip(tip))
       .text_color(active ? t.foreground : t.muted)
       .when(active, (e) => e.bg(t.selected))
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
+      .when(Boolean(icon), (e) => e.child(svg(icon).size(12).flex_none()))
       .child(label);
   }
 
   treeRow(row, t) {
-    const dir = row.dir, f = row.file, selected = !dir && this.open === f.path;
-    const color = dir ? t.foreground : t[STATUS_COLORS[f.status]] ?? t.dim;
+    const dir = row.dir, f = row.file, selected = !dir && this.open === f.path, viewed = !dir && this.isViewed(f);
+    const color = dir ? t.foreground : viewed ? t.dim : t[STATUS_COLORS[f.status]] ?? t.dim;
     const guides = Array.from({ length: row.depth }, (_, i) => div().absolute().top(0).bottom(0).left(16 + i * 16).w(1).bg(t.border));
     return div().id(row.key).relative().h(26).w_full().flex_none().cursor_pointer()
       .when(selected, (e) => e.bg(t.selected)).when(!selected, (e) => e.hover((s) => s.bg(t.hover)))
       .child(h_flex().size_full().pl(8 + row.depth * 16).pr(6).items_center()
-        .child(svg(dir ? (row.open ? "assets/folder-open.svg" : "assets/folder.svg") : "assets/file.svg").size(16).flex_none().mr(6).text_color(t.muted))
+        .child(svg(dir ? (row.open ? "assets/folder-open.svg" : "assets/folder.svg") : "assets/file.svg").size(16).flex_none().mr(6).text_color(viewed ? t.dim : t.muted))
         .child(div().flex_1().min_w(0).truncate().text_color(color).when(!dir && f.status === "D", (e) => e.line_through()).child(dir ? row.label : row.name))
+        .when(viewed, (e) => e.child(svg("assets/check.svg").size(12).flex_none().ml(6).text_color(t.ansi2)))
         .when(dir && !row.open, (e) => e.child(div().ml(8).text_size(11).text_color(t.dim).child(String(row.count))))
         .when(!dir && (f.add > 0 || f.del > 0), (e) => e.child(h_flex().flex_none().ml(8).gap(6).text_size(12)
           .child(div().text_color(t.ansi2).child(`+ ${f.add}`)).child(div().text_color(t.ansi1).child(`- ${f.del}`)))))
@@ -899,6 +955,8 @@ export default class MyDiff extends View {
     this.activeSide = side;
     const rows = this.doc ? (side ? this.doc.split : this.doc.unified) : [];
     const shown = this.files.find((f) => f.path === this.open);
+    const viewedCount = this.files.filter((f) => this.isViewed(f)).length;
+    const shownViewed = this.isViewed(shown);
     const empty = this.error || (!this.files.length ? (this.loading ? LOADING : this.root ? "No uncommitted changes" : "No folder") : this.open ? "" : "Select a file to view its changes");
     this.showedLoading = empty === LOADING;
     const list = v_virtual_list("my-diff-rows", rows.length, style.height, (i) => String(i),
@@ -914,12 +972,14 @@ export default class MyDiff extends View {
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(this.open ?? ""))
         .when(shown?.add > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${shown.add}`)))
         .when(shown?.del > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`-${shown.del}`)))
+        .when(this.files.length > 0, (e) => e.child(div().flex_none().text_size(11).text_color(viewedCount === this.files.length ? t.ansi2 : t.dim).child(`${viewedCount} / ${this.files.length} viewed`)))
         .when(Boolean(this.open), (e) => e.child(h_flex().flex_none().gap(6).items_center()
           .child(h_flex().flex_none().rounded(6).gap(1).p(2).bg(t.raised)
             .child(this.barButton(t, "md-unified", "Unified", !side, (cx) => this.setMode("unified", cx), "Show one column (S)"))
             .child(this.barButton(t, "md-split", "Split", side, (cx) => this.setMode("split", cx), "Show side by side (S)"))
             .when(this.mode !== "auto", (x) => x.child(this.barButton(t, "md-auto", "Auto", false, (cx) => this.setMode("auto", cx), "Choose layout automatically"))))
-          .child(this.barButton(t, "md-whole", "Whole file", this.whole, (cx) => this.toggleWhole(cx), this.whole ? "Show changes only (W)" : "Show the whole file (W)")))))
+          .child(this.barButton(t, "md-whole", "Whole file", this.whole, (cx) => this.toggleWhole(cx), this.whole ? "Show changes only (W)" : "Show the whole file (W)"))
+          .child(this.barButton(t, "md-viewed", "Viewed", shownViewed, (cx) => this.toggleViewed(cx), shownViewed ? "Unmark viewed (V)" : "Mark viewed and go to next (V)", "assets/check.svg")))))
       .child(div().flex_1().min_h(0).relative().when(Boolean(family), (e) => e.font_family(family)).text_size(size)
         .child(side ? list : div().id("my-diff-x").size_full().overflow_x_scrollbar()
           .child(div().w_full().min_w(minW).h_full().child(list)))
