@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { spaces, machines, exec, readTextFile, watchFolder, theme, settings, window, shared, setShared, props, checking } from "herdr";
+import { spaces, machines, exec, readTextFile, watchFolder, theme, settings, window, shared, setShared, props, nextCommand, checking } from "herdr";
 
 const HEADER = "my-diff.header", ROOT = "my-diff.root", LAYOUT = "my-diff.layout", FOLD = "my-diff.fold", DETACHED = "detached HEAD", LOADING = "Loading changes…", NOT_A_REPO = "Not a git repository";
 const TREE_WIDTH = 340, TREE_MIN = 160, TREE_MAX_SHARE = 0.6, DIVIDER_HIT = 7, SPLIT_MIN_WIDTH = 760, MODE_KEY = "my-diff.mode", VIEWED_KEY = "my-diff.viewed", VIEWED_MOST = 800;
@@ -331,6 +331,7 @@ export default class MyDiff extends View {
   init(_props, cx) {
     this.files = []; this.loaded = false; this.doc = null; this.linesText = ""; this.longest = 0; this.gutterChars = 4; this.collapsed = new Set(); this.collapsedRev = 0; this.worktrees = [];
     this.drag = null; this.dragWidth = null; this.hoverDivider = false; this.viewPx = 0; this.whole = false; this.gapBusy = null;
+    this.handle = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
     const savedMode = localStorage.getItem(MODE_KEY);
     this.mode = savedMode === "split" || savedMode === "unified" ? savedMode : "auto";
@@ -339,6 +340,12 @@ export default class MyDiff extends View {
     this.seed = typeof given === "string" ? given : "";
     if (checking()) return;
     cx.timer.every(500, cx => this.refreshIfDue(cx));
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const command = await nextCommand();
+        if (command === "focus") { this.handle.focus(); cx.notify(); }
+      }
+    });
   }
 
   async close() {
@@ -915,13 +922,23 @@ export default class MyDiff extends View {
     return h_flex().w_full().h(v.height).flex_none().child(half(row.left)).child(div().w(1).h_full().flex_none().bg(v.t.border)).child(half(row.right));
   }
 
+  onKey(e, cx) {
+    const m = e.modifiers ?? {};
+    if (m.control || m.alt || m.platform) return;
+    if (e.key === "s") this.setMode(this.activeSide ? "unified" : "split", cx);
+    else if (e.key === "w") this.toggleWhole(cx);
+    else if (e.key === "v") this.toggleViewed(cx);
+    else return;
+    cx.stop_propagation();
+  }
+
   barButton(t, id, label, active, onClick, tip, icon) {
     return h_flex().id(id).flex_none().h(22).px(7).gap(4).items_center().rounded(5).text_size(11).cursor_pointer()
       .when(Boolean(tip), (e) => e.tooltip(tip))
       .text_color(active ? t.foreground : t.muted)
       .when(active, (e) => e.bg(t.selected))
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
+      .on_click((_e, cx) => { cx.stop_propagation(); this.handle.focus(); onClick(cx); })
       .when(Boolean(icon), (e) => e.child(svg(icon).size(12).flex_none()))
       .child(label);
   }
@@ -1000,6 +1017,9 @@ export default class MyDiff extends View {
       .on_mouse_down("left", (e) => this.startDrag(e, treeWidth))
       .child(div().absolute().top(0).bottom(0).left((DIVIDER_HIT - 1) / 2).w(1).bg(hot ? t.accent : t.border));
     return v_flex().id("my-diff")
+      .track_focus(this.handle)
+      .on_key_down((e, cx) => this.onKey(e, cx))
+      .on_mouse_down("left", () => this.handle.focus())
       .on_size_change((size, cx) => {
         if (size.width !== this.viewPx) { this.viewPx = size.width; cx.notify(); }
         this.bind(size, cx);
