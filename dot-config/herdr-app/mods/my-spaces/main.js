@@ -953,18 +953,26 @@ export default class Spaces extends View {
     cx.notify();
   }
 
-  tree(all, addr, depth = 1) {
-    return all
-      .filter((k) => k.parent === addr && k.state === "live")
-      .flatMap((k) => [{ t: k, depth }, ...this.tree(all, k.address, depth + 1)]);
+  tree(byParent, addr, depth = 1, seen = new Set()) {
+    if (seen.has(addr)) return [];
+    seen.add(addr);
+    return (byParent.get(addr) ?? [])
+      .flatMap((k) => [{ t: k, depth }, ...this.tree(byParent, k.address, depth + 1, seen)]);
   }
 
   prepare(sp) {
     const list = agents();
     const all = terminals();
+    const byParent = new Map();
+    for (const k of all) {
+      if (k.state !== "live" || !k.parent) continue;
+      let kids = byParent.get(k.parent);
+      if (!kids) byParent.set(k.parent, (kids = []));
+      kids.push(k);
+    }
     this.focusedAgent = focused()?.agent;
     this.listed = new Map(list.map((a) => [a.address, a.status]));
-    this.kids = new Map(list.map((a) => [a.address, this.tree(all, a.address)]));
+    this.kids = new Map(list.map((a) => [a.address, this.tree(byParent, a.address)]));
     const nested = new Set([...this.kids.values()].flatMap((subs) => subs.map((s) => s.t.address)));
     const orchestrators = new Set(all.filter((x) => x.labels?.icon === "workflow").map((x) => x.address));
     const ps = panes().map((p) => orchestrators.has(p.terminal) ? { ...p, program: { ...p.program, icon: "assets/orchestrator.svg", tint: true } } : p);
