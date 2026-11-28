@@ -477,7 +477,7 @@ export default class MyDiff extends View {
       return;
     }
     this.files = []; this.loaded = false; this.doc = null; this.linesText = ""; this.longest = 0; this.gutterChars = 4; this.collapsed = new Set(); this.collapsedRev = 0; this.worktrees = [];
-    this.drag = null; this.dragWidth = null; this.hoverDivider = false; this.viewPx = 0; this.whole = false; this.gapBusy = null;
+    this.drag = null; this.dragWidth = null; this.hoverDivider = false; this.viewPx = 0; this.whole = false; this.gapBusy = null; this.hoverRow = null;
     this.handle = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
     const savedMode = localStorage.getItem(MODE_KEY);
@@ -605,7 +605,7 @@ export default class MyDiff extends View {
     const visiting = next !== this.context?.key;
     if (visiting) {
       this.context?.watch?.pending?.cancel();
-      this.context = { key: next, on, dirtyAt: 0, unchecked: new Set() }; this.root = null; this.branch = null; this.worktrees = []; this.files = []; this.loaded = false; this.open = null; this.whole = false; this.gapBusy = null; this.collapsed = new Set(); this.collapsedRev++;
+      this.context = { key: next, on, dirtyAt: 0, unchecked: new Set() }; this.root = null; this.branch = null; this.worktrees = []; this.files = []; this.loaded = false; this.open = null; this.whole = false; this.gapBusy = null; this.hoverRow = null; this.collapsed = new Set(); this.collapsedRev++;
       this.setLines([]); this.error = null; this.note = null; this.limited = false;
       // A load left behind in another folder (a slow git, a read that never ends) must not hold this one.
       this.loading = false;
@@ -933,7 +933,7 @@ export default class MyDiff extends View {
 
   pick(path, cx) {
     if (this.open === path) return;
-    this.open = path; this.whole = false; this.gapBusy = null; this.setLines([]); this.note = null;
+    this.open = path; this.whole = false; this.gapBusy = null; this.hoverRow = null; this.setLines([]); this.note = null;
     const context = this.context;
     cx.spawn(async (cx) => {
       try { await this.load(path, context, true); }
@@ -1042,7 +1042,7 @@ export default class MyDiff extends View {
     cx.notify();
   }
 
-  gutter(size) { return Math.ceil(this.gutterChars * charWidth(size)) + 2; }
+  gutter(size) { return Math.ceil(this.gutterChars * charWidth(size)) + 12; }
 
   diffText(row, v) {
     const pieces = this.doc?.styles?.get(lineKey(row));
@@ -1071,7 +1071,7 @@ export default class MyDiff extends View {
   }
 
   lineNumber(n, v) {
-    return div().w(v.gutter).flex_none().pr(6).text_right().text_color(v.t.dim).child(n === undefined || n === null ? "" : String(n));
+    return div().w(v.gutter).flex_none().pr(6).text_right().whitespace_nowrap().text_color(v.t.dim).child(n === undefined || n === null ? "" : String(n));
   }
 
   noteButton(id, noted, v) {
@@ -1081,7 +1081,7 @@ export default class MyDiff extends View {
       .child(svg("assets/square-pen.svg").size(12).flex_none());
   }
 
-  unifiedRow(row, v) {
+  unifiedRow(row, index, v) {
     if (row.kind === "gap") return this.gapRow(row, v);
     if (row.kind === "hunk") return this.hunkRow(row, v);
     if (row.kind === "") return div().w_full().px(12).h(v.height).flex_none().truncate().text_color(v.t.dim).child(hard(row.text || " "));
@@ -1091,15 +1091,16 @@ export default class MyDiff extends View {
     const side = row.kind === "-" ? "old" : row.kind === "+" ? "new" : null;
     const line = row.kind === "-" ? row.old : row.kind === "+" ? row.next : null;
     const noted = Boolean(side && v.noted.has(`${side}:${line}`));
+    const showPen = Boolean(side && (noted || v.hoverRow === `${index}:`));
     return h_flex().w_full().h(v.height).flex_none().items_center().when(Boolean(bg), (e) => e.bg(bg))
-      .child(side ? this.noteButton(`note-u-${side}-${line}`, noted, v) : div().w(20).flex_none())
+      .child(showPen ? this.noteButton(`note-u-${side}-${line}`, noted, v) : div().w(20).flex_none())
       .child(this.lineNumber(row.old, v))
       .child(this.lineNumber(row.next, v))
       .child(div().w(14).flex_none().text_center().text_color(signColor).child(sign))
       .child(this.diffText(row, v));
   }
 
-  splitRow(row, v) {
+  splitRow(row, index, v) {
     if (row.kind === "gap") return this.gapRow(row, v);
     if (row.kind === "hunk") return this.hunkRow(row, v);
     if (row.kind === "") return div().w_full().px(12).h(v.height).flex_none().truncate().text_color(v.t.dim).child(hard(row.text || " "));
@@ -1109,8 +1110,9 @@ export default class MyDiff extends View {
       const bg = side.kind === "+" ? v.plus : side.kind === "-" ? v.minus : null;
       const changed = side.kind === "+" || side.kind === "-";
       const noted = changed && v.noted.has(`${tag}:${side.n}`);
+      const showPen = changed && (noted || v.hoverRow === `${index}:${tag}`);
       return el.when(Boolean(bg), (e) => e.bg(bg))
-        .child(changed ? this.noteButton(`note-s-${tag}-${side.n}`, noted, v) : div().w(20).flex_none())
+        .child(showPen ? this.noteButton(`note-s-${tag}-${side.n}`, noted, v) : div().w(20).flex_none())
         .child(this.lineNumber(side.n, v)).child(this.diffText(side, v));
     };
     return h_flex().w_full().h(v.height).flex_none().child(half(row.left, "old")).child(div().w(1).h_full().flex_none().bg(v.t.border)).child(half(row.right, "new"));
@@ -1174,7 +1176,7 @@ export default class MyDiff extends View {
       }
     }
     const t = theme(), size = settings().font_size, family = settings().font_family;
-    const style = { t, height: rowHeight(size), gutter: this.gutter(size), plus: tint(t.ansi2), minus: tint(t.ansi1), plusWord: tint(t.ansi2, "48"), minusWord: tint(t.ansi1, "48"), emptySide: tint(t.raised, "70"), noted };
+    const style = { t, height: rowHeight(size), gutter: this.gutter(size), plus: tint(t.ansi2), minus: tint(t.ansi1), plusWord: tint(t.ansi2, "48"), minusWord: tint(t.ansi1, "48"), emptySide: tint(t.raised, "70"), noted, hoverRow: this.hoverRow };
     const { width: savedWidth, collapsed } = this.layout();
     const treeWidth = this.clampTree(this.dragWidth ?? savedWidth);
     const diffWidth = this.viewPx / zoom() - (collapsed ? 0 : treeWidth + DIVIDER_HIT);
@@ -1187,7 +1189,7 @@ export default class MyDiff extends View {
     const empty = this.error || (!this.files.length ? (this.loading ? LOADING : this.root ? "No uncommitted changes" : "No folder") : this.open ? "" : "Select a file to view its changes");
     this.showedLoading = empty === LOADING;
     const list = v_virtual_list("my-diff-rows", rows.length, style.height, (i) => String(i),
-      (range) => rows.slice(range.start, range.end).map((row) => side ? this.splitRow(row, style) : this.unifiedRow(row, style)))
+      (range) => rows.slice(range.start, range.end).map((row, idx) => side ? this.splitRow(row, range.start + idx, style) : this.unifiedRow(row, range.start + idx, style)))
       .track_scroll(this.scroll).size_full()
       .on_item_click((key, cx) => {
         const row = rows[Number(key)], pos = this.downPos;
@@ -1204,6 +1206,21 @@ export default class MyDiff extends View {
       });
     const minW = Math.max(300, this.longest * charWidth(size) + style.gutter * 2 + 54);
     const wrap = (w) => div().id("my-diff-list-wrap").w_full().when(w > 0, (e) => e.min_w(w)).h_full()
+      .on_hover((hovered, cx) => {
+        if (!hovered && this.hoverRow !== null) { this.hoverRow = null; cx.notify(); }
+      })
+      .on_mouse_move((e, cx) => {
+        const z = zoom();
+        const y = e.local_position.y / z + (this.scroll.offset()?.y ?? 0);
+        const index = Math.floor(y / style.height);
+        let next = null;
+        if (index >= 0 && index < rows.length) {
+          const x = e.local_position.x / z, width = e.bounds.width / z;
+          const tag = side ? (x >= (width + 1) / 2 ? "new" : "old") : "";
+          next = `${index}:${tag}`;
+        }
+        if (next !== this.hoverRow) { this.hoverRow = next; cx.notify(); }
+      })
       .on_mouse_down("left", (e) => { this.downPos = { x: e.local_position.x / zoom(), w: e.bounds.width / zoom() }; })
       .child(list);
     const diffPane = v_flex().flex_1().min_w(0).min_h(0)
