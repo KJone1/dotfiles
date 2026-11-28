@@ -50,6 +50,7 @@ function clickedFolder(space) {
 }
 
 function openDiffTab() {
+  run("layout.select", { stack: "work-stack", child: "main" });
   const space = spaces().find((s) => s.active);
   const folder = clickedFolder(space);
   const diffTabs = new Set(panes().filter((p) => p.mod === "my-diff").map((p) => p.tab));
