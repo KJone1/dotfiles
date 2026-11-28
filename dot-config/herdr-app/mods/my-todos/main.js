@@ -298,13 +298,13 @@ export default class Todos extends View {
       .when(this.adding || this.editing, (el) => el.track_focus(this.handle).on_key_down((e, cx) => {
         if (e.key === "escape") { this.close(cx); cx.stop_propagation(); }
       }))
-      .child(h_flex().h(31).flex_none().pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
+      .child(h_flex().h(31).flex_none().pl(16).pr(16).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .child("Tasks")
-        .child(div().id("todo-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover((s) => s.bg(t.hover))
-          .tooltip("Add task")
+        .child(div().id("todo-new").size(20).flex_none().flex().items_center().justify_center().rounded(6).hover((s) => s.bg(t.input))
           .on_hover((on, cx) => this.hovering("todo-new", on, cx))
+          .tooltip("Add task")
           .on_click((_e, cx) => this.startAdding(cx))
-          .child(svg("assets/plus.svg").size(14).text_color(this.hover === "todo-new" ? t.foreground : t.muted))))
+          .child(svg("assets/plus.svg").size(13).text_color(this.hover === "todo-new" ? t.foreground : t.dim))))
       .when(!empty, (el) => el.child(v_flex().flex_1().min_h(0).px(8).pb(8).overflow_y_scrollbar().mode("always")
         .on_mouse_up("left", (_e, cx) => { this.dragId = null; this.overId = null; cx.notify(); })
         .child(v_flex().id("todo-list").flex_none().on_size_change((size) => this.fit(size.height))
