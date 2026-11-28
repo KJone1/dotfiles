@@ -142,9 +142,11 @@ function relocateAnchor(anchor, candidates) {
 
 function formatReviewNotes(info, notes) {
   const repo = info.root ? info.root.split("/").filter(Boolean).pop() : "repo";
-  const head = info.branch ? `Review of ${repo} (${info.branch}):` : `Review of ${repo}:`;
-  return [head, ...notes.map(({ note, line }) =>
-    `${JSON.stringify(note.path)}:${line} (${note.anchor.side} side)\n> ${note.anchor.text}\n${note.body}`)].join("\n\n");
+  const head = info.branch ? `Review notes for ${repo} (branch ${info.branch}):` : `Review notes for ${repo}:`;
+  return [head, ...notes.map((note, idx) => {
+    const kind = note.anchor.side === "new" ? "added" : "removed";
+    return `${idx + 1}. ${note.path}:${note.anchor.line} (${kind})\nLine: ${note.anchor.text}\nNote: ${note.body}`;
+  })].join("\n\n");
 }
 
 function hunkGroups(hunk) {
@@ -372,9 +374,6 @@ class ReviewNotes {
     const p = props();
     this.id = p.overlay;
     this.info = p.reviewNotes;
-    this.excluded = new Set();
-    this.checked = new Map();
-    this.inflight = new Set();
     this.copied = false;
     this.handle = cx.focus_handle();
     if (this.info.choices?.length) {
@@ -386,7 +385,6 @@ class ReviewNotes {
       cx.timer.after(100, () => this.input.focus());
     } else {
       this.handle.focus();
-      this.checkNew(this.notes(), cx);
     }
   }
 
@@ -418,53 +416,6 @@ class ReviewNotes {
     cx.notify();
   }
 
-  clearAll(cx) {
-    this.copied = false;
-    this.setNotes([]);
-    cx.notify();
-  }
-
-  checkNew(notes, cx) {
-    const pending = notes.filter((n) => !this.checked.has(n.id) && !this.inflight.has(n.id));
-    if (!pending.length) return;
-    for (const n of pending) this.inflight.add(n.id);
-    cx.spawn(async (cx) => {
-      await null;
-      await this.verify(pending);
-      for (const n of pending) this.inflight.delete(n.id);
-      cx.notify();
-    });
-  }
-
-  async verify(notes) {
-    const i = this.info, cache = new Map();
-    const fileMap = new Map((i.files ?? []).map((f) => [f.path, f]));
-    for (const n of notes) {
-      try {
-        const f = fileMap.get(n.path);
-        if (!f) { this.checked.set(n.id, { stale: true }); continue; }
-        let anchors = cache.get(n.path);
-        if (!anchors) {
-          let parsed;
-          if (f.fresh || (!i.hasHead && f.status === "A")) {
-            const text = await readTextFile(`${i.root}/${n.path}`, { on: i.on }).catch(() => null);
-            parsed = text && !text.includes("\0") ? addedDiff(text) : { hunks: [] };
-          } else {
-            const r = await exec("git", [...READ, "diff", "--full-index", `--unified=${CONTEXT}`, ...(i.hasHead ? ["HEAD"] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--", n.path], { cwd: i.root, on: i.on });
-            if (r.code !== 0) throw new Error(r.stderr || "Could not read diff.");
-            parsed = parseDiff(r.stdout);
-          }
-          anchors = parsed.cut ? new Map() : diffAnchors(parsed);
-          cache.set(n.path, anchors);
-        }
-        const match = relocateAnchor(n.anchor, anchors);
-        this.checked.set(n.id, match ? { line: match.line } : { stale: true });
-      } catch (e) {
-        this.checked.set(n.id, { error: String(e?.message ?? e) });
-      }
-    }
-  }
-
   button(id, label, t, action, enabled = true, primary = false) {
     return div().id(id).flex_none().px(10).py(5).rounded(6).text_size(12)
       .text_color(!enabled ? t.dim : primary ? t.solid_foreground : t.foreground)
@@ -473,19 +424,25 @@ class ReviewNotes {
       .child(label);
   }
 
-  render(cx) {
+  closeButton(t) {
+    return div().id("notes-close").size(26).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+      .hover((s) => s.bg(t.hover)).tooltip("Close").on_click(() => closeOverlay(this.id))
+      .child(svg("assets/x.svg").size(14).text_color(t.muted));
+  }
+
+  render() {
     const t = theme(), i = this.info;
     const panel = v_flex().id("my-diff-notes").track_focus(this.handle).w_full().h_full().min_h(0).p(16).gap(10)
       .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(this.id); cx.stop_propagation(); } })
       .bg(t.popover).text_color(t.foreground).text_size(12.5);
-    const title = (s) => div().font_semibold().text_size(15).truncate().child(s);
+    const header = (s) => h_flex().items_center().gap(8)
+      .child(div().flex_1().min_w(0).font_semibold().text_size(15).truncate().child(s))
+      .child(this.closeButton(t));
     if (this.input) {
       const a = this.anchor;
-      return panel.child(title("Add review note"))
+      return panel.child(header("Add review note"))
         .child(h_flex().gap(6).items_center().child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(i.path))
-          .when(i.choices.length > 1, (e) => e.children(i.choices.map((at) => this.button("side-" + at.side, (a === at ? "✓ " : "") + at.side + " line " + at.line, t,
-            (_e, cx) => { this.anchor = at; this.input.focus(); cx.notify(); }))))
-          .when(i.choices.length === 1, (e) => e.child(div().text_size(11).text_color(t.dim).child(`${a.side} line ${a.line}`))))
+          .child(div().text_size(11).text_color(t.dim).child(`${a.side === "new" ? "added" : "removed"} line ${a.line}`)))
         .child(div().truncate().text_size(11.5).text_color(t.dim).child(a.text || "(empty line)"))
         .child(Textarea.new(this.input).flex_1().min_h(52).px(8).py(6).border_1().border_color(t.input).rounded(6).bg(t.background))
         .child(h_flex().gap(8).justify_end()
@@ -493,35 +450,22 @@ class ReviewNotes {
           .child(this.button("note-save", "Save note", t, () => this.save(), Boolean(this.input.value().trim()), true)));
     }
     const notes = this.notes();
-    this.checkNew(notes, cx);
-    const chosen = notes.filter((n) => this.checked.get(n.id)?.line && !this.excluded.has(n.id));
     const repo = i.root ? i.root.split("/").filter(Boolean).pop() : "";
-    return panel.child(title(i.branch ? `Review notes · ${repo} (${i.branch})` : `Review notes · ${repo}`))
+    return panel.child(header(i.branch ? `Review notes · ${repo} (${i.branch})` : `Review notes · ${repo}`))
       .child(div().flex_1().min_h(0).relative().child(v_flex().id("my-diff-note-list").absolute().inset_0().overflow_y_scroll().gap(8)
-        .when(!notes.length, (e) => e.child(div().text_color(t.dim).child("Click an added or removed line in the diff to add a note.")))
-        .children(notes.map((n) => {
-          const c = this.checked.get(n.id), loc = c?.line || n.anchor.line;
-          const status = c?.stale ? "Outdated" : c?.error ? "Could not verify" : c?.line ? "" : "Checking…";
-          return v_flex().flex_none().p(8).gap(4).rounded(6).bg(t.surface)
-            .child(h_flex().items_center().gap(6)
-              .child(this.button("pick-" + n.id, this.excluded.has(n.id) || !c?.line ? "□" : "✓", t, (_e, cx) => {
-                if (this.excluded.has(n.id)) this.excluded.delete(n.id); else this.excluded.add(n.id);
-                this.copied = false; cx.notify();
-              }, Boolean(c?.line)))
-              .child(div().flex_1().min_w(0).truncate().text_size(12).child(`${n.path}:${loc} (${n.anchor.side})`))
-              .when(Boolean(status), (e) => e.child(div().text_size(11).text_color(t.blocked).tooltip(c?.error || status).child(status)))
-              .child(this.button("remove-" + n.id, "Remove", t, (_e, cx) => this.drop(n.id, cx))))
-            .child(div().text_size(11.5).text_color(t.dim).truncate().child(n.anchor.text || "(empty line)"))
-            .child(div().text_size(12.5).child(n.body));
-        }))).child(Scrollbar.vertical("my-diff-note-list").absolute().inset_0()))
-      .child(h_flex().items_center().gap(8)
-        .when(notes.length > 0, (e) => e.child(this.button("notes-clear", "Clear all", t, (_e, cx) => this.clearAll(cx))))
-        .child(div().flex_1())
-        .child(this.button("notes-close", "Close", t, () => closeOverlay(this.id)))
-        .child(this.button("notes-copy", this.copied ? "Copied" : `Copy review notes (${chosen.length})`, t, (_e, cx) => {
-          cx.write_to_clipboard(formatReviewNotes(i, chosen.map((note) => ({ note, line: this.checked.get(note.id).line }))));
+        .when(!notes.length, (e) => e.child(div().text_color(t.dim).child("Click the pen icon in the gutter of an added or removed line to add a note.")))
+        .children(notes.map((n) => v_flex().flex_none().p(8).gap(4).rounded(6).bg(t.surface)
+          .child(h_flex().items_center().gap(6)
+            .child(div().flex_1().min_w(0).truncate().text_size(12).child(`${n.path}:${n.anchor.line} (${n.anchor.side === "new" ? "added" : "removed"})`))
+            .child(this.button("remove-" + n.id, "Remove", t, (_e, cx) => this.drop(n.id, cx))))
+          .child(div().text_size(11.5).text_color(t.dim).truncate().child(n.anchor.text || "(empty line)"))
+          .child(div().text_size(12.5).child(n.body))))
+      ).child(Scrollbar.vertical("my-diff-note-list").absolute().inset_0()))
+      .child(h_flex().justify_end()
+        .child(this.button("notes-copy", this.copied ? "Copied" : "Copy notes for agent", t, (_e, cx) => {
+          cx.write_to_clipboard(formatReviewNotes(i, notes));
           this.copied = true; cx.notify();
-        }, chosen.length > 0 && notes.every((n) => this.checked.has(n.id)), true)));
+        }, notes.length > 0, true)));
   }
 }
 
@@ -928,26 +872,16 @@ export default class MyDiff extends View {
         reviewNotes: {
           repoKey: this.repoKey(),
           root: this.root,
-          on: this.on ?? null,
-          hasHead: this.hasHead,
           branch: this.branch,
-          files: this.files,
           ...(choices ? { choices, path: this.open } : {}),
         },
       },
     });
   }
 
-  clickDiffRow(row, split) {
-    if (!row || !this.doc?.anchors) return;
-    const { anchors } = this.doc, choices = [];
-    if (split) {
-      if (row.left?.kind === "-") choices.push(anchors.get("old" + row.left.n));
-      if (row.right?.kind === "+") choices.push(anchors.get("new" + row.right.n));
-    } else if (row.kind === "-") choices.push(anchors.get("old" + row.old));
-    else if (row.kind === "+") choices.push(anchors.get("new" + row.next));
-    const usable = choices.filter(Boolean);
-    if (usable.length) this.openNotes(usable);
+  noteAt(side, line) {
+    const anchor = this.doc?.anchors?.get(side + line);
+    if (anchor) this.openNotes([anchor]);
   }
 
   isViewed(file) {
@@ -1140,6 +1074,16 @@ export default class MyDiff extends View {
     return div().w(v.gutter).flex_none().pr(6).text_right().text_color(v.t.dim).child(n === undefined || n === null ? "" : String(n));
   }
 
+  noteButton(id, side, line, noted, v) {
+    return div().id(id).w(20).h_full().flex_none().flex().items_center().justify_center().rounded(4).cursor_pointer()
+      .text_color(noted ? v.t.accent : v.t.dim)
+      .hover((s) => s.bg(v.t.hover).text_color(v.t.foreground))
+      .tooltip("Add review note")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); this.noteAt(side, line); })
+      .child(svg("assets/square-pen.svg").size(12).flex_none());
+  }
+
   unifiedRow(row, v) {
     if (row.kind === "gap") return this.gapRow(row, v);
     if (row.kind === "hunk") return this.hunkRow(row, v);
@@ -1147,9 +1091,11 @@ export default class MyDiff extends View {
     const bg = row.kind === "+" ? v.plus : row.kind === "-" ? v.minus : null;
     const signColor = row.kind === "+" ? v.t.ansi2 : row.kind === "-" ? v.t.ansi1 : v.t.dim;
     const sign = row.kind === " " ? "" : row.kind === "-" ? "-" : "+";
-    const noted = (row.kind === "-" && v.noted.has(`old:${row.old}`)) || (row.kind === "+" && v.noted.has(`new:${row.next}`));
-    return h_flex().w_full().h(v.height).flex_none().relative().items_center().when(Boolean(bg), (e) => e.bg(bg).cursor_pointer())
-      .when(noted, (e) => e.child(div().absolute().left(0).top(2).bottom(2).w(3).rounded(2).bg(v.t.accent)))
+    const side = row.kind === "-" ? "old" : row.kind === "+" ? "new" : null;
+    const line = row.kind === "-" ? row.old : row.kind === "+" ? row.next : null;
+    const noted = Boolean(side && v.noted.has(`${side}:${line}`));
+    return h_flex().w_full().h(v.height).flex_none().items_center().when(Boolean(bg), (e) => e.bg(bg))
+      .child(side ? this.noteButton(`note-u-${side}-${line}`, side, line, noted, v) : div().w(20).flex_none())
       .child(this.lineNumber(row.old, v))
       .child(this.lineNumber(row.next, v))
       .child(div().w(14).flex_none().text_center().text_color(signColor).child(sign))
@@ -1161,12 +1107,13 @@ export default class MyDiff extends View {
     if (row.kind === "hunk") return this.hunkRow(row, v);
     if (row.kind === "") return div().w_full().px(12).h(v.height).flex_none().truncate().text_color(v.t.dim).child(hard(row.text || " "));
     const half = (side, tag) => {
-      const el = h_flex().flex_1().flex_basis(0).min_w(0).h_full().relative().overflow_hidden().items_center();
+      const el = h_flex().flex_1().flex_basis(0).min_w(0).h_full().overflow_hidden().items_center();
       if (!side) return el.bg(v.emptySide);
       const bg = side.kind === "+" ? v.plus : side.kind === "-" ? v.minus : null;
-      const noted = side.kind !== " " && v.noted.has(`${tag}:${side.n}`);
-      return el.when(Boolean(bg), (e) => e.bg(bg).cursor_pointer())
-        .when(noted, (e) => e.child(div().absolute().left(0).top(2).bottom(2).w(3).rounded(2).bg(v.t.accent)))
+      const changed = side.kind === "+" || side.kind === "-";
+      const noted = changed && v.noted.has(`${tag}:${side.n}`);
+      return el.when(Boolean(bg), (e) => e.bg(bg))
+        .child(changed ? this.noteButton(`note-s-${tag}-${side.n}`, tag, side.n, noted, v) : div().w(20).flex_none())
         .child(this.lineNumber(side.n, v)).child(this.diffText(side, v));
     };
     return h_flex().w_full().h(v.height).flex_none().child(half(row.left, "old")).child(div().w(1).h_full().flex_none().bg(v.t.border)).child(half(row.right, "new"));
@@ -1248,9 +1195,8 @@ export default class MyDiff extends View {
       .on_item_click((key, cx) => {
         const row = rows[Number(key)];
         if (row?.kind === "gap") this.expandGap(this.doc, row, cx);
-        else this.clickDiffRow(row, side);
       });
-    const minW = Math.max(300, this.longest * charWidth(size) + style.gutter * 2 + 34);
+    const minW = Math.max(300, this.longest * charWidth(size) + style.gutter * 2 + 54);
     const diffPane = v_flex().flex_1().min_w(0).min_h(0)
       .child(h_flex().h(34).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border).text_size(12)
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(this.open ?? ""))
