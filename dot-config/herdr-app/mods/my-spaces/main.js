@@ -1223,7 +1223,9 @@ export default class Spaces extends View {
       });
   }
 
-  railIcon(w, id, program, status, here, tip, go, t, tab) {
+  railIcon(w, id, program, status, here, tip, go, close, t, tab) {
+    const railId = `rail-${id}`;
+    const hovered = this.hoverSpace === railId;
     const pic = status === "working"
       ? svg("mods/workspace-chrome/spinner.svg").size(16).flex_none().text_color(t.working).spin(900)
       : status === "blocked"
@@ -1231,10 +1233,11 @@ export default class Spaces extends View {
         : status === "done"
           ? svg("assets/check.svg").size(16).flex_none().text_color(t.done)
           : programIcon(program, 18, t.foreground) ?? svg("mods/workspace-chrome/terminal.svg").size(18).flex_none().text_color(t.foreground);
-    const cell = div().id(`rail-${id}`).w(RAIL_CELL).h(30).flex_none().rounded(8).flex().items_center().justify_center()
+    const cell = div().id(railId).w(RAIL_CELL).h(30).flex_none().rounded(8).flex().items_center().justify_center()
       .border_1().border_color(here ? t.dim + "80" : "#00000000")
       .tooltip(tip)
       .cursor_pointer()
+      .on_hover((h, cx) => this.hovering(railId, cx, h))
       .when(here, (el) => el.bg(t.selected))
       .when(!here, (el) => el.hover((s) => s.bg(t.hover)));
     return this.draggable(cell, w, tab, t)
@@ -1242,7 +1245,20 @@ export default class Spaces extends View {
         if (!w.active) run("space.select", { id: w.id });
         go();
       })
-      .child(pic);
+      .child(pic)
+      .when(hovered, (el) => el.child(
+        div().id(`rail-close-${id}`).size(14).flex_none().rounded_full().flex().items_center().justify_center()
+          .text_color(t.muted)
+          .hover((s) => s.bg(t.input).text_color(t.foreground))
+          .absolute().top(-5).left(-5).cursor_pointer()
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            this.hoverSpace = null;
+            close();
+          })
+          .child(svg("mods/workspace-chrome/x.svg").size(9))
+      ));
   }
 
   compact({ w, i }, t) {
@@ -1250,9 +1266,9 @@ export default class Spaces extends View {
       const { tab } = item;
       const here = w.active && tab.active;
       if (item.rows.length > 1) {
-        return item.rows.map((r, i) => this.railIcon(w, `pane-${r.pane.pane}`, r.pane.program, r.pane.status, here && r.pane.focused, `${w.name} · ${paneLabel(r.pane, tab, i + 1)}`, () => run("pane.focus", { pane: r.pane.pane }), t, tab));
+        return item.rows.map((r, i) => this.railIcon(w, `pane-${r.pane.pane}`, r.pane.program, r.pane.status, here && r.pane.focused, `${w.name} · ${paneLabel(r.pane, tab, i + 1)}`, () => run("pane.focus", { pane: r.pane.pane }), () => run("pane.close", { pane: r.pane.pane }), t, tab));
       }
-      return [this.railIcon(w, `tab-${tab.id}`, item.program, tab.status, here, `${w.name} · ${item.name}`, () => run("tab.select", { id: tab.id }), t, tab)];
+      return [this.railIcon(w, `tab-${tab.id}`, item.program, tab.status, here, `${w.name} · ${item.name}`, () => run("tab.select", { id: tab.id }), () => run("tab.close", { id: tab.id }), t, tab)];
     });
     return railCell(v_flex().flex_none().gap(2)
       .when(i > 0, (el) => el.child(railDivider(t)))
@@ -1299,7 +1315,7 @@ export default class Spaces extends View {
           .on_click((_e, cx) => (current ? this.sessionMenu(this.sessionTarget(current)) : this.machines.length ? openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 280, height: 260, props: { tab: "add-project" } }) : this.addProject(cx)))
           .child(svg(current ? "assets/plus.svg" : "assets/folder-plus-corner.svg").size(14).text_color(this.hoverGear === "space-new" ? t.foreground : t.muted)))))
       .when(collapsed, el => el.child(railDivider(t)))
-      .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pt(collapsed ? 2 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
+      .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pt(collapsed ? 5 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.
         .on_size_change((_size, cx) => { if (this.activeAt >= 0) { this.scroll.scroll_to_item(this.activeAt); cx.notify(); } })
         .on_mouse_up("left", (_e, cx) => { this.pressed = null; this.over = null; this.dragItem = null; this.overItem = null; this.dragTab = null; this.dragSpace = null; this.overTab = null; cx.notify(); })
