@@ -140,10 +140,8 @@ function relocateAnchor(anchor, candidates) {
   return match;
 }
 
-function formatReviewNotes(info, notes) {
-  const repo = info.root ? info.root.split("/").filter(Boolean).pop() : "repo";
-  const head = info.branch ? `Review notes for ${repo} (branch ${info.branch}):` : `Review notes for ${repo}:`;
-  return [head, ...notes.map((note, idx) => {
+function formatReviewNotes(notes) {
+  return ["Review notes:", ...notes.map((note, idx) => {
     const kind = note.anchor.side === "new" ? "added" : "removed";
     return `${idx + 1}. ${note.path}:${note.anchor.line} (${kind})\nLine: ${note.anchor.text}\nNote: ${note.body}`;
   })].join("\n\n");
@@ -470,7 +468,7 @@ class ReviewNotes {
       ).child(Scrollbar.vertical("my-diff-note-list").absolute().inset_0()))
       .child(h_flex().justify_end()
         .child(this.button("notes-copy", this.copied ? "Copied" : "Copy notes for agent", t, (_e, cx) => {
-          cx.write_to_clipboard(formatReviewNotes(i, notes));
+          cx.write_to_clipboard(formatReviewNotes(notes));
           this.copied = true; cx.notify();
         }, notes.length > 0, true)));
   }
