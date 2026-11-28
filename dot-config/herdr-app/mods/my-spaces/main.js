@@ -222,6 +222,7 @@ export default class Spaces extends View {
     this.places = new Map();
     this.hoverSpace = null;
     this.hoverGear = null;
+    this.hoverPlus = null;
     this.loadProjects(cx);
     cx.spawn(async (cx) => {
       for (;;) {
@@ -855,15 +856,17 @@ export default class Spaces extends View {
 
   plus(id, t, target) {
     return div().id(id).size(20).flex_none().rounded(6).flex().items_center().justify_center().text_color(t.dim)
-      .tooltip("New session")
       .hover(s => s.bg(t.input))
-      .on_hover((h, cx) => { if (h ? this.hoverGear !== id : this.hoverGear === id) { this.hoverGear = h ? id : null; cx.notify(); } })
+      .on_hover((h, cx) => { if (h ? this.hoverPlus !== id : this.hoverPlus === id) { this.hoverPlus = h ? id : null; cx.notify(); } })
+      .tooltip("New session")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_mouse_up("left", (_e, cx) => {
         cx.stop_propagation();
+        this.hoverPlus = null;
+        cx.notify();
         this.sessionMenu(target);
       })
-      .child(svg("assets/plus.svg").size(13).text_color(this.hoverGear === id ? t.foreground : t.dim));
+      .child(svg("assets/plus.svg").size(13).text_color(this.hoverPlus === id ? t.foreground : t.dim));
   }
 
   projectDrop(el, itemKey, t, onClick) {
@@ -1005,11 +1008,11 @@ export default class Spaces extends View {
 
   iconButton(id, tip, icon, act, t) {
     return div().id(id).size(20).flex_none().rounded(6).flex().items_center().justify_center()
-      .tooltip(tip)
       .hover(s => s.bg(t.input))
       .on_hover((h, cx) => { if (h ? this.hoverGear !== id : this.hoverGear === id) { this.hoverGear = h ? id : null; cx.notify(); } })
+      .tooltip(tip)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_mouse_up("left", (_e, cx) => { cx.stop_propagation(); act(); })
+      .on_mouse_up("left", (_e, cx) => { cx.stop_propagation(); this.hoverGear = null; cx.notify(); act(); })
       .child(svg(`mods/workspace-chrome/${icon}.svg`).size(13).text_color(this.hoverGear === id ? t.foreground : t.dim));
   }
 
@@ -1307,13 +1310,17 @@ export default class Spaces extends View {
       .when(collapsed, el => el.pt(6))
       .when(collapsed, el => el.child(h_flex().h(31).flex_none().items_center().justify_center()
         .child(div().id("expand").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover))
-          .tooltip("Expand sidebar").on_hover((h, cx) => this.hoverIcon("expand", h, cx)).on_click(toggleSidebar).child(svg("assets/panel-left-open.svg").size(15).text_color(this.hoverGear === "expand" ? t.foreground : t.muted)))))
+          .on_hover((h, cx) => this.hoverIcon("expand", h, cx)).tooltip("Expand sidebar").on_click((_e, cx) => { this.hoverGear = null; cx.notify(); toggleSidebar(); }).child(svg("assets/panel-left-open.svg").size(15).text_color(this.hoverGear === "expand" ? t.foreground : t.dim)))))
       .when(collapsed, el => el.child(h_flex().h(31).flex_none().items_center().justify_center()
         .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover))
-          .tooltip(current ? "New session" : "Add project")
           .on_hover((h, cx) => this.hoverIcon("space-new", h, cx))
-          .on_click((_e, cx) => (current ? this.sessionMenu(this.sessionTarget(current)) : this.machines.length ? openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 280, height: 260, props: { tab: "add-project" } }) : this.addProject(cx)))
-          .child(svg(current ? "assets/plus.svg" : "assets/folder-plus-corner.svg").size(14).text_color(this.hoverGear === "space-new" ? t.foreground : t.muted)))))
+          .tooltip(current ? "New session" : "Add project")
+          .on_click((_e, cx) => {
+            this.hoverGear = null;
+            cx.notify();
+            current ? this.sessionMenu(this.sessionTarget(current)) : this.machines.length ? openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 280, height: 260, props: { tab: "add-project" } }) : this.addProject(cx);
+          })
+          .child(svg(current ? "assets/plus.svg" : "assets/folder-plus-corner.svg").size(14).text_color(this.hoverGear === "space-new" ? t.foreground : t.dim)))))
       .when(collapsed, el => el.child(railDivider(t)))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pt(collapsed ? 5 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.

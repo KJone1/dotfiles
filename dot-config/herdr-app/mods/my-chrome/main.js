@@ -159,6 +159,10 @@ export default class WorkspaceChrome extends View {
       }).relative()
         .when(Boolean(updates().app.ready), el => el.child(div().size(6).rounded_full().bg(t.accent).absolute().top(4).right(4)))))
       // On the macOS rail the traffic lights fill the row; the agents list's » unfolds it.
-      .when(!(collapsed && window()?.platform === "macos"), el => el.child(this.button("sidebar-toggle", (c) => svg(collapsed ? "assets/panel-left-open.svg" : "assets/panel-left-close.svg").size(15).text_color(c), toggleSidebar)));
+      .when(!(collapsed && window()?.platform === "macos"), el => el.child(this.button("sidebar-toggle", (c) => svg(collapsed ? "assets/panel-left-open.svg" : "assets/panel-left-close.svg").size(15).text_color(c), (_e, cx) => {
+        this.hoverId = null;
+        cx.notify();
+        toggleSidebar();
+      })));
   }
 }
