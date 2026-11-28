@@ -60,18 +60,18 @@ const base = (path) => path.replace(/\/+$/, "").split("/").pop();
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
-// Places looked at together (two git runs each). All at once, a few hundred spaces
-// run out of the app's open files (256 when started from the Dock on macOS) or
-// past a machine core's 16 running execs, and those spaces wait for FALLBACK.
-const AT_ONCE = 6;
-
-// Both runs, finished: a place isn't done while one of its runs still holds a slot.
-async function both(a, b) {
-  const done = await Promise.allSettled([a, b]);
-  const failed = done.find((d) => d.status === "rejected");
-  if (failed) throw failed.reason;
-  return done.map((d) => d.value);
-}
+// One shell probe per machine avoids a process fork per folder.
+const GIT_SCAN = `for d; do (
+  [ -n "$d" ] && cd -- "$d" 2>/dev/null || { printf '0\\0cd failed\\0\\0\\0'; exit 0; }
+  if top=$(git --no-optional-locks rev-parse --path-format=absolute --show-toplevel 2>/dev/null) &&
+     common=$(git --no-optional-locks rev-parse --path-format=absolute --git-common-dir 2>/dev/null); then
+    branch=$(git --no-optional-locks symbolic-ref -q HEAD 2>/dev/null)
+    printf '1\\0%s\\0%s\\0%s\\0' "$top" "$common" "$branch"
+  else
+    err=$(LC_ALL=C git --no-optional-locks rev-parse --git-dir 2>&1 >/dev/null)
+    printf '0\\0%s\\0\\0\\0' "$err"
+  fi
+); done`;
 
 // What a stored color name looks like on an avatar (the same in every mod
 // that draws space avatars): one strong color per hue, light and dark alike.
@@ -402,49 +402,61 @@ export default class Spaces extends View {
     this.refreshing = true;
     cx.spawn(async (cx) => {
       while (this.pending.size) {
-        const keys = [...this.pending];
+        const batch = [...this.pending];
         this.pending.clear();
-        let next = 0;
-        await Promise.all(Array.from({ length: Math.min(AT_ONCE, keys.length) }, async () => {
-          while (next < keys.length) await this.check(keys[next++], cx);
-        }));
+        const byMachine = new Map();
+        for (const key of batch) {
+          const [on] = JSON.parse(key);
+          let list = byMachine.get(on);
+          if (!list) byMachine.set(on, (list = []));
+          list.push(key);
+        }
+        await Promise.all([...byMachine.entries()].map(([on, list]) => this.checkMachine(on, list, cx)));
       }
       this.refreshing = false;
       cx.notify();
     });
   }
 
-  // One place's git: branch, its repo.
-  async check(key, cx) {
-    const [on, cwd] = JSON.parse(key);
-    this.checked[key] = Date.now();
-    this.unsure.delete(key);
+  // All pending places on one machine in one shell call: branch and repo.
+  async checkMachine(on, keys, cx) {
+    const now = Date.now();
+    const parsed = keys.map((key) => [key, JSON.parse(key)[1]]);
+    for (const [key] of parsed) {
+      this.checked[key] = now;
+      this.unsure.delete(key);
+    }
     try {
-      // Ref-only reads avoid scanning the worktree or waking its index watch.
-      // Two reads: a folder name may itself contain a newline.
-      const [r, common] = await both(
-        exec("git", ["rev-parse", "--path-format=absolute", "--show-toplevel"], { cwd, on }),
-        exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd, on }),
-      );
-      if (r.code !== 0 || common.code !== 0) {
-        // Only git's own "no" is remembered as no repo; anything else is asked again.
-        if (!/not a git repository/i.test(r.code !== 0 ? r.stderr : common.stderr)) {
-          this.unsure.add(key);
-          this.git[key] ??= null;
-        } else this.git[key] = null;
-        return;
-      }
-      // The repo's own .git folder names it; a worktree's top differs from it.
-      const top = r.stdout.replace(/\n$/, ""), repo = common.stdout.replace(/\n$/, "");
-      const branch = await exec("git", ["symbolic-ref", "-q", "HEAD"], { cwd, on });
-      const name = repo.endsWith("/.git") ? base(repo.slice(0, -5)) : base(repo).replace(/\.git$/, "");
-      const info = { name, branch: branch.code === 0 ? branch.stdout.trim().replace(/^refs\/heads\//, "") : "(detached)", repo: JSON.stringify([on, repo]), linked: repo !== `${top}/.git` };
-      this.git[key] = info;
-      if (!on) this.watch(repo, cx);
+      const res = await exec("sh", ["-c", GIT_SCAN, "sh", ...parsed.map(([, cwd]) => cwd)], { on });
+      if (res.code !== 0) throw new Error(res.stderr || "git scan failed");
+      const out = res.stdout.split("\0");
+      parsed.forEach(([key], i) => {
+        const ok = out[4 * i] === "1";
+        if (!ok) {
+          // Only git's own "no" is remembered as no repo; anything else is asked again.
+          if (!/not a git repository/i.test(out[4 * i + 1] ?? "")) {
+            this.unsure.add(key);
+            this.git[key] ??= null;
+          } else this.git[key] = null;
+          return;
+        }
+        // The repo's own .git folder names it; a worktree's top differs from it.
+        const top = out[4 * i + 1], repo = out[4 * i + 2], ref = out[4 * i + 3];
+        const name = repo.endsWith("/.git") ? base(repo.slice(0, -5)) : base(repo).replace(/\.git$/, "");
+        this.git[key] = {
+          name,
+          branch: ref ? ref.trim().replace(/^refs\/heads\//, "") : "(detached)",
+          repo: JSON.stringify([on, repo]),
+          linked: repo !== `${top}/.git`,
+        };
+        if (!on) this.watch(repo, cx);
+      });
     } catch {
       // Couldn't ask (the machine is away): keep what it showed, look again later.
-      this.git[key] ??= null;
-      this.unsure.add(key);
+      for (const [key] of parsed) {
+        this.git[key] ??= null;
+        this.unsure.add(key);
+      }
     }
   }
 
