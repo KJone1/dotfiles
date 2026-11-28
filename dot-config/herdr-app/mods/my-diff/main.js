@@ -443,7 +443,7 @@ class ReviewNotes {
       try {
         const f = fileMap.get(n.path);
         if (!f) { this.checked.set(n.id, { stale: true }); continue; }
-        let anchors = n.path === i.openPath ? i.openAnchors : cache.get(n.path);
+        let anchors = cache.get(n.path);
         if (!anchors) {
           let parsed;
           if (f.fresh || (!i.hasHead && f.status === "A")) {
@@ -932,8 +932,6 @@ export default class MyDiff extends View {
           hasHead: this.hasHead,
           branch: this.branch,
           files: this.files,
-          openPath: this.open,
-          openAnchors: this.doc?.anchors ?? null,
           ...(choices ? { choices, path: this.open } : {}),
         },
       },
