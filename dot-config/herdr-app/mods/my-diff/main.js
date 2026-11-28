@@ -1,9 +1,11 @@
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Scrollbar, v_virtual_list } from "gpui-base";
+import { v_flex, h_flex, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { spaces, machines, exec, readTextFile, watchFolder, theme, settings, window, shared, setShared, props, checking } from "herdr";
 
 const HEADER = "my-diff.header", ROOT = "my-diff.root", LAYOUT = "my-diff.layout", FOLD = "my-diff.fold", DETACHED = "detached HEAD", LOADING = "Loading changes…", NOT_A_REPO = "Not a git repository";
 const TREE_WIDTH = 340, TREE_MIN = 160, TREE_MAX_SHARE = 0.6, DIVIDER_HIT = 7, SPLIT_MIN_WIDTH = 760, MODE_KEY = "my-diff.mode";
+const CONTEXT = 3, WHOLE = 100000, GAP_LINES = 80, EXPANDED_LINES = 640;
+const READ_CONTEXT = 'git cat-file blob "$1" | LC_ALL=C awk -v first="$2" -v last="$3" \'NR >= first {print substr($0, 1, 8004)} NR == last {exit}\'';
 const zoom = () => Number(settings().zoom) || 1;
 
 // The panels share data in one VM, but their host tasks belong to separate copies.
@@ -328,7 +330,8 @@ function parseWorktrees(text) {
 export default class MyDiff extends View {
   init(_props, cx) {
     this.files = []; this.loaded = false; this.doc = null; this.linesText = ""; this.longest = 0; this.gutterChars = 4; this.collapsed = new Set(); this.collapsedRev = 0; this.worktrees = [];
-    this.drag = null; this.dragWidth = null; this.hoverDivider = false; this.viewPx = 0;
+    this.drag = null; this.dragWidth = null; this.hoverDivider = false; this.viewPx = 0; this.whole = false; this.gapBusy = null;
+    this.scroll = VirtualListScrollHandle.new();
     const savedMode = localStorage.getItem(MODE_KEY);
     this.mode = savedMode === "split" || savedMode === "unified" ? savedMode : "auto";
     const given = (props() ?? _props)?.folder;
@@ -443,7 +446,7 @@ export default class MyDiff extends View {
     const visiting = next !== this.context?.key;
     if (visiting) {
       this.context?.watch?.pending?.cancel();
-      this.context = { key: next, on, dirtyAt: 0, unchecked: new Set() }; this.root = null; this.branch = null; this.worktrees = []; this.files = []; this.loaded = false; this.open = null; this.collapsed = new Set(); this.collapsedRev++;
+      this.context = { key: next, on, dirtyAt: 0, unchecked: new Set() }; this.root = null; this.branch = null; this.worktrees = []; this.files = []; this.loaded = false; this.open = null; this.whole = false; this.gapBusy = null; this.collapsed = new Set(); this.collapsedRev++;
       this.setLines([]); this.error = null; this.note = null; this.limited = false;
       // A load left behind in another folder (a slow git, a read that never ends) must not hold this one.
       this.loading = false;
@@ -548,9 +551,10 @@ export default class MyDiff extends View {
     });
   }
 
-  async load(path, context) {
+  async load(path, context, fresh = false) {
     const file = this.files.find((f) => f.path === path), root = this.root, on = this.on;
     if (!file) return false;
+    const whole = this.whole;
     let parsed, raw = "", counted = false;
     if (file.fresh || (!this.hasHead && file.status === "A")) {
       const text = await readTextFile(`${root}/${path}`, { on }).catch(() => null);
@@ -563,53 +567,115 @@ export default class MyDiff extends View {
         parsed = addedDiff(text);
       }
     } else {
-      const r = await exec("git", [...READ, "diff", ...(this.hasHead ? ["HEAD"] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--", path], { cwd: root, on });
+      const r = await exec("git", [...READ, "diff", "--full-index", `--unified=${whole ? WHOLE : CONTEXT}`, ...(this.hasHead ? ["HEAD"] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--", path], { cwd: root, on });
       if (r.code !== 0) throw new Error(r.stderr);
       raw = r.stdout;
       parsed = parseDiff(raw);
       if (parsed.conflict) parsed = { note: "This file is in conflict: open it in the editor to resolve it", hunks: [] };
       else if (!parsed.hunks.length && !parsed.note) parsed = { note: file.binary || parsed.binary ? "Binary file changed" : "No text diff available", hunks: [] };
     }
-    if (!this.current(context)) return false;
-    const rawKey = `${file.fresh ? "fresh" : "git"}\0${raw}`;
+    if (!this.current(context) || this.whole !== whole) return false;
+    const rawKey = `${file.fresh ? "fresh" : "git"}\0${whole ? "whole" : "ctx"}\0${raw}`;
     let changed = counted;
-    if (this.open === path && rawKey !== this.linesText) { this.setParsed(parsed, rawKey, file); changed = true; }
+    if (this.open === path && rawKey !== this.linesText) { this.setParsed(parsed, rawKey, file); if (fresh) this.scroll.scroll_to_item(0, "top"); changed = true; }
     if (counted) this.publish();
     return changed;
   }
 
   setLines(lines) {
     this.linesText = "";
-    this.doc = lines.length ? { unified: lines.map((text) => ({ kind: "", text })), split: lines.map((text) => ({ kind: "", text })), styles: new Map(), oneSided: true, note: lines.join("\n") } : null;
+    this.doc = lines.length ? { unified: lines.map((text) => ({ kind: "", text })), split: lines.map((text) => ({ kind: "", text })), styles: new Map(), oneSided: true, note: lines.join("\n"), cut: false } : null;
     this.longest = Math.max(0, ...(this.doc?.unified ?? []).map((row) => displayColumns(row.text)));
     this.gutterChars = 4;
+  }
+
+  buildDocRows(doc) {
+    const unified = unifiedRows(doc.parsed, doc.expanded);
+    const split = splitRows(doc.parsed, doc.expanded);
+    let spent = 0;
+    for (const row of unified) {
+      if (typeof row.text !== "string" || row.pair == null || doc.styles.has(lineKey(row))) continue;
+      spent += Math.min(row.text.length, 600) * Math.min(row.pair.length, 600);
+      if (spent > WORDS_BUDGET) break;
+      const pieces = wordPieces(row.text, diffWords(row.text, row.pair));
+      if (pieces) doc.styles.set(lineKey(row), pieces);
+    }
+    let widest = widestLine(doc.parsed);
+    for (const lines of doc.expanded.values()) {
+      for (const line of lines) widest = Math.max(widest, displayColumns(line));
+    }
+    const maxLine = Math.max(0, ...unified.map((row) => row.next ?? row.old ?? 0));
+    this.longest = widest;
+    this.gutterChars = Math.max(4, String(maxLine).length);
+    doc.unified = unified;
+    doc.split = split;
   }
 
   setParsed(parsed, rawKey, file) {
     this.linesText = rawKey;
     if (parsed.note) { this.setLines([parsed.note]); return; }
-    const unified = unifiedRows(parsed);
-    const split = splitRows(parsed);
-    const styles = new Map();
-    let spent = 0;
-    for (const row of unified) {
-      if (typeof row.text !== "string" || row.pair == null || styles.has(lineKey(row))) continue;
-      spent += Math.min(row.text.length, 600) * Math.min(row.pair.length, 600);
-      if (spent > WORDS_BUDGET) break;
-      const pieces = wordPieces(row.text, diffWords(row.text, row.pair));
-      if (pieces) styles.set(lineKey(row), pieces);
-    }
-    const maxLine = Math.max(0, ...unified.map((row) => row.next ?? row.old ?? 0));
-    this.longest = widestLine(parsed);
-    this.gutterChars = Math.max(4, String(maxLine).length);
-    this.doc = {
+    const doc = {
       parsed,
-      unified,
-      split,
-      styles,
+      oldBlob: parsed.oldBlob ?? null,
+      expanded: new Map(),
+      unified: [],
+      split: [],
+      styles: new Map(),
       oneSided: Boolean(file?.fresh || file?.status === "A" || file?.status === "D"),
+      cut: Boolean(parsed.cut),
       note: null,
     };
+    this.buildDocRows(doc);
+    this.doc = doc;
+  }
+
+  expandGap(doc, row, cx) {
+    if (this.doc !== doc || !doc.oldBlob || this.gapBusy) return;
+    this.note = null;
+    const finish = () => {
+      this.buildDocRows(doc);
+      const rows = this.activeSide ? doc.split : doc.unified;
+      const index = rows.findIndex((item) => item.kind === "gap" && item.hunk === row.hunk);
+      if (index >= 0) this.scroll.scroll_to_item(index);
+      cx.notify();
+    };
+    if (row.action === "hide") { doc.expanded.delete(row.hunk); finish(); return; }
+    const visible = doc.expanded.get(row.hunk) ?? [];
+    const used = [...doc.expanded.values()].reduce((total, lines) => total + lines.length, 0);
+    const count = Math.min(row.count - visible.length, GAP_LINES, EXPANDED_LINES - used);
+    if (count <= 0) { this.note = "Collapse an expanded gap to show more context."; cx.notify(); return; }
+    const last = row.old + row.count - visible.length - 1, first = last - count + 1;
+    const context = this.context, root = this.root, on = this.on;
+    this.gapBusy = { doc, hunk: row.hunk };
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("sh", ["-c", READ_CONTEXT, "my-diff-context", doc.oldBlob, String(first), String(last)], { cwd: root, on });
+        const lines = r.stdout.replace(/\n$/, "").split("\n");
+        if (r.code !== 0 || lines.length !== count) throw new Error("Could not read unchanged lines from Git.");
+        if (this.doc !== doc || this.context !== context) return;
+        doc.expanded.set(row.hunk, [...lines.map((line) => showLine(line.replace(/\r$/, ""))), ...visible]);
+        finish();
+      } catch (e) {
+        if (this.doc === doc && this.context === context) this.note = String(e?.message ?? e);
+      } finally {
+        this.gapBusy = null;
+        cx.notify();
+      }
+    });
+  }
+
+  toggleWhole(cx) {
+    if (!this.open) return;
+    this.whole = !this.whole;
+    this.note = null;
+    const path = this.open, context = this.context;
+    cx.spawn(async (cx) => {
+      try { await this.load(path, context, true); }
+      catch (e) { if (this.current(context) && this.open === path) this.note = `Cannot preview this diff: ${e}`; }
+      cx.notify();
+    });
+    cx.notify();
   }
 
   setMode(mode, cx) {
@@ -627,10 +693,10 @@ export default class MyDiff extends View {
 
   pick(path, cx) {
     if (this.open === path) return;
-    this.open = path; this.setLines([]); this.note = null;
+    this.open = path; this.whole = false; this.gapBusy = null; this.setLines([]); this.note = null;
     const context = this.context;
     cx.spawn(async (cx) => {
-      try { await this.load(path, context); }
+      try { await this.load(path, context, true); }
       catch (e) { if (this.current(context) && this.open === path) this.note = `Cannot preview this diff (too large or unreadable): ${e}`; }
       cx.notify();
     });
@@ -746,6 +812,19 @@ export default class MyDiff extends View {
       .when(p.marked, (e) => e.bg(strong).rounded(2)).child(hard(p.text))));
   }
 
+  gapRow(row, v) {
+    const hide = row.action === "hide", remaining = row.count - row.showing;
+    const count = hide ? row.showing : Math.min(remaining, GAP_LINES);
+    const words = `${count}${!hide && count < remaining ? ` of ${remaining}` : ""} unchanged line${count === 1 ? "" : "s"}`;
+    const reading = !hide && this.gapBusy?.doc === this.doc && this.gapBusy.hunk === row.hunk;
+    const clickable = Boolean(this.doc?.oldBlob);
+    return h_flex().w_full().h(v.height).flex_none().px(10).gap(6).items_center().bg(v.t.surface)
+      .font_family(".SystemUIFont").text_size(11).text_color(clickable ? v.t.accent : v.t.dim)
+      .when(clickable, (e) => e.cursor_pointer())
+      .child(div().flex_none().child(hide ? "▴" : "▾"))
+      .child(div().min_w(0).truncate().child(clickable ? (reading ? "Reading context…" : `${hide ? "Hide" : "Show"} ${words}`) : words));
+  }
+
   hunkRow(row, v) {
     const label = row.note ? `@@ -${row.old} +${row.next} @@ ${row.note}` : `@@ -${row.old} +${row.next} @@`;
     return div().w_full().px(12).h(v.height).flex_none().truncate().bg(v.t.raised).text_color(v.t.dim).child(hard(label));
@@ -756,6 +835,7 @@ export default class MyDiff extends View {
   }
 
   unifiedRow(row, v) {
+    if (row.kind === "gap") return this.gapRow(row, v);
     if (row.kind === "hunk") return this.hunkRow(row, v);
     if (row.kind === "") return div().w_full().px(12).h(v.height).flex_none().truncate().text_color(v.t.dim).child(hard(row.text || " "));
     const bg = row.kind === "+" ? v.plus : row.kind === "-" ? v.minus : null;
@@ -769,6 +849,7 @@ export default class MyDiff extends View {
   }
 
   splitRow(row, v) {
+    if (row.kind === "gap") return this.gapRow(row, v);
     if (row.kind === "hunk") return this.hunkRow(row, v);
     if (row.kind === "") return div().w_full().px(12).h(v.height).flex_none().truncate().text_color(v.t.dim).child(hard(row.text || " "));
     const half = (side) => {
@@ -815,27 +896,36 @@ export default class MyDiff extends View {
     const treeWidth = this.clampTree(this.dragWidth ?? savedWidth);
     const diffWidth = this.viewPx / zoom() - (collapsed ? 0 : treeWidth + DIVIDER_HIT);
     const side = this.diffLayout(diffWidth, size) === "split";
+    this.activeSide = side;
     const rows = this.doc ? (side ? this.doc.split : this.doc.unified) : [];
     const shown = this.files.find((f) => f.path === this.open);
     const empty = this.error || (!this.files.length ? (this.loading ? LOADING : this.root ? "No uncommitted changes" : "No folder") : this.open ? "" : "Select a file to view its changes");
     this.showedLoading = empty === LOADING;
     const list = v_virtual_list("my-diff-rows", rows.length, style.height, (i) => String(i),
-      (range) => rows.slice(range.start, range.end).map((row) => side ? this.splitRow(row, style) : this.unifiedRow(row, style))).size_full();
+      (range) => rows.slice(range.start, range.end).map((row) => side ? this.splitRow(row, style) : this.unifiedRow(row, style)))
+      .track_scroll(this.scroll).size_full()
+      .on_item_click((key, cx) => {
+        const row = rows[Number(key)];
+        if (row?.kind === "gap") this.expandGap(this.doc, row, cx);
+      });
     const minW = Math.max(300, this.longest * charWidth(size) + style.gutter * 2 + 34);
     const diffPane = v_flex().flex_1().min_w(0).min_h(0)
       .child(h_flex().h(34).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border).text_size(12)
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(this.open ?? ""))
         .when(shown?.add > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${shown.add}`)))
         .when(shown?.del > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`-${shown.del}`)))
-        .when(Boolean(this.open), (e) => e.child(h_flex().flex_none().rounded(6).gap(1).p(2).bg(t.raised)
-          .child(this.barButton(t, "md-unified", "Unified", !side, (cx) => this.setMode("unified", cx), "Show one column (S)"))
-          .child(this.barButton(t, "md-split", "Split", side, (cx) => this.setMode("split", cx), "Show side by side (S)"))
-          .when(this.mode !== "auto", (x) => x.child(this.barButton(t, "md-auto", "Auto", false, (cx) => this.setMode("auto", cx), "Choose layout automatically"))))))
+        .when(Boolean(this.open), (e) => e.child(h_flex().flex_none().gap(6).items_center()
+          .child(h_flex().flex_none().rounded(6).gap(1).p(2).bg(t.raised)
+            .child(this.barButton(t, "md-unified", "Unified", !side, (cx) => this.setMode("unified", cx), "Show one column (S)"))
+            .child(this.barButton(t, "md-split", "Split", side, (cx) => this.setMode("split", cx), "Show side by side (S)"))
+            .when(this.mode !== "auto", (x) => x.child(this.barButton(t, "md-auto", "Auto", false, (cx) => this.setMode("auto", cx), "Choose layout automatically"))))
+          .child(this.barButton(t, "md-whole", "Whole file", this.whole, (cx) => this.toggleWhole(cx), this.whole ? "Show changes only (W)" : "Show the whole file (W)")))))
       .child(div().flex_1().min_h(0).relative().when(Boolean(family), (e) => e.font_family(family)).text_size(size)
         .child(side ? list : div().id("my-diff-x").size_full().overflow_x_scrollbar()
           .child(div().w_full().min_w(minW).h_full().child(list)))
         .child(Scrollbar.vertical("my-diff-rows").viewport_from_layout().absolute().inset_0())
-        .when(!rows.length && Boolean(empty), (e) => e.child(div().absolute().inset_0().flex().items_center().justify_center().text_size(13).text_color(t.dim).child(empty))))
+        .when(!rows.length && Boolean(empty), (e) => e.child(div().absolute().inset_0().flex().items_center().justify_center().text_size(13).text_color(t.dim).child(empty)))
+        .when(Boolean(this.doc?.cut), (e) => e.child(div().absolute().bottom(8).right(16).px(8).py(3).rounded(6).bg(t.raised).text_size(11).text_color(t.muted).child(`Only the first ${DIFF_MOST} lines are shown`))))
       .when(Boolean(this.note), (e) => e.child(div().px(14).py(8).text_size(11).text_color(t.ansi1).child(this.note)));
     const tree = this.tree();
     const treePane = v_flex().w(treeWidth).flex_none().min_h(0)
