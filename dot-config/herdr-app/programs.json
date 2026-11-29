@@ -8,7 +8,7 @@
       "icon": "assets/claude-code.svg",
       "tint": true
     },
-    "claude-orchestrator": {
+    "orchestrator": {
       "name": "Orchestrator",
       "icon": "assets/orchestrator.svg",
       "tint": true,
