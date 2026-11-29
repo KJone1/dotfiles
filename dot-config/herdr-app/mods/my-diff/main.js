@@ -1197,7 +1197,6 @@ export default class MyDiff extends View {
     this.activeSide = side;
     const rows = this.doc ? (side ? this.doc.split : this.doc.unified) : [];
     const shown = this.files.find((f) => f.path === this.open);
-    const viewedCount = this.files.filter((f) => this.isViewed(f)).length;
     const shownViewed = this.isViewed(shown);
     const empty = this.error || (!this.files.length ? (this.loading ? LOADING : this.root ? "No uncommitted changes" : "No folder") : this.open ? "" : "Select a file to view its changes");
     this.showedLoading = empty === LOADING;
@@ -1241,9 +1240,8 @@ export default class MyDiff extends View {
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(this.open ?? ""))
         .when(shown?.add > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${shown.add}`)))
         .when(shown?.del > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`-${shown.del}`)))
-        .when(this.files.length > 0, (e) => e.child(div().flex_none().text_size(11).text_color(viewedCount === this.files.length ? t.ansi2 : t.dim).child(`${viewedCount} / ${this.files.length} viewed`)))
         .when(Boolean(this.open), (e) => e.child(h_flex().flex_none().gap(6).items_center()
-          .child(h_flex().flex_none().rounded(6).gap(1).p(2).bg(t.raised)
+          .child(h_flex().flex_none().rounded(6).gap(1).p(2).bg(t.surface)
             .child(this.barButton(t, "md-unified", "Unified", this.mode === "unified", (cx) => this.setMode("unified", cx), "Show one column (S)"))
             .child(this.barButton(t, "md-split", "Split", this.mode === "split", (cx) => this.setMode("split", cx), "Show side by side (S)"))
             .child(this.barButton(t, "md-auto", "Auto", this.mode === "auto", (cx) => this.setMode("auto", cx), "Choose layout automatically")))
