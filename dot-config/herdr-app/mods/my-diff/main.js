@@ -4,7 +4,8 @@ import { spaces, machines, exec, readTextFile, watchFolder, theme, settings, win
 
 const HEADER = "my-diff.header", ROOT = "my-diff.root", LAYOUT = "my-diff.layout", FOLD = "my-diff.fold", DETACHED = "detached HEAD", LOADING = "Loading changes…", NOT_A_REPO = "Not a git repository";
 const TREE_WIDTH = 340, TREE_MIN = 160, TREE_MAX_SHARE = 0.6, DIVIDER_HIT = 7, SPLIT_MIN_WIDTH = 760, MODE_KEY = "my-diff.mode", VIEWED_KEY = "my-diff.viewed", VIEWED_MOST = 800, NOTES_KEY = "my-diff.notes", NOTES_SHARED = "my-diff.notes";
-const CONTEXT = 3, WHOLE = 100000, GAP_LINES = 80, EXPANDED_LINES = 640;
+const CONTEXT = 3, WHOLE = 100000, GAP_LINES = 80, EXPANDED_LINES = 640, COMMITS_SHOWN = 50, COMMIT_ROW = 36, FILES_WIDTH = 260, NO_FILES = [];
+const SHOW = ["show", "--format=", "--diff-merges=first-parent", "--no-renames"];
 const READ_CONTEXT = 'git cat-file blob "$1" | LC_ALL=C awk -v first="$2" -v last="$3" \'NR >= first {print substr($0, 1, 8004)} NR == last {exit}\'';
 const zoom = () => Number(settings().zoom) || 1;
 
@@ -483,6 +484,7 @@ export default class MyDiff extends View {
     }
     this.files = []; this.loaded = false; this.doc = null; this.linesText = ""; this.longest = 0; this.gutterChars = 4; this.collapsed = new Set(); this.collapsedRev = 0; this.worktrees = [];
     this.drag = null; this.dragWidth = null; this.hoverDivider = false; this.viewPx = 0; this.whole = false; this.gapBusy = null; this.hoverRow = null;
+    this.history = false; this.commits = []; this.commitsText = null; this.commit = null;
     this.handle = cx.focus_handle();
     this.scroll = VirtualListScrollHandle.new();
     const savedMode = localStorage.getItem(MODE_KEY);
@@ -611,6 +613,7 @@ export default class MyDiff extends View {
     if (visiting) {
       this.context?.watch?.pending?.cancel();
       this.context = { key: next, on, dirtyAt: 0, unchecked: new Set() }; this.root = null; this.branch = null; this.worktrees = []; this.files = []; this.loaded = false; this.open = null; this.whole = false; this.gapBusy = null; this.hoverRow = null; this.collapsed = new Set(); this.collapsedRev++;
+      this.commits = []; this.commitsText = null; this.commit = null;
       this.setLines([]); this.error = null; this.note = null; this.limited = false;
       // A load left behind in another folder (a slow git, a read that never ends) must not hold this one.
       this.loading = false;
@@ -677,10 +680,11 @@ export default class MyDiff extends View {
         }
         const [head, trees] = await Promise.all([git(["symbolic-ref", "--short", "-q", "HEAD"]), git(["worktree", "list", "--porcelain"])]);
         if (!this.current(context)) return;
+        if (this.history && await this.loadCommits(context)) { changed = true; this.openNewest(cx); }
         const signature = [hasHead, status.stdout, ...results.map((r) => r.stdout), head.stdout, trees.stdout].join("\0\0");
         if (signature === context.signature && !this.error) {
           // Same counts can hide an edit inside a changed line, so the open diff is read again.
-          if (this.open) changed = await this.load(this.open, context).catch(() => false);
+          if (this.open) changed = (await this.load(this.open, context).catch(() => false)) || changed;
           return;
         }
         const files = [];
@@ -697,11 +701,11 @@ export default class MyDiff extends View {
         this.pruneViewed();
         this.branch = head.code === 0 ? head.stdout.trim() : DETACHED;
         this.worktrees = trees.code === 0 ? parseWorktrees(trees.stdout) : [];
-        if (this.open && !files.some((f) => f.path === this.open)) { this.open = null; this.setLines([]); }
+        if (this.open && !files.some((f) => f.path === this.open)) { this.open = null; if (!this.history) this.setLines([]); }
         if (!this.open && files.length) this.open = files[0].path;
         if (this.open) {
           try { await this.load(this.open, context); }
-          catch { if (this.current(context)) this.setLines(["Cannot preview this diff (too large or unreadable)"]); }
+          catch { if (this.current(context) && !this.history) this.setLines(["Cannot preview this diff (too large or unreadable)"]); }
         }
       } catch (e) {
         if (this.current(context)) { changed = this.error !== String(e); this.error = String(e); }
@@ -749,9 +753,110 @@ export default class MyDiff extends View {
     }
     const rawKey = `${file.fresh ? "fresh" : "git"}\0${whole ? "whole" : "ctx"}\0${raw}`;
     let changed = counted;
-    if (this.open === path && rawKey !== this.linesText) { this.setParsed(parsed, rawKey, file, sum); if (fresh) this.scroll.scroll_to_item(0, "top"); changed = true; }
+    if (!this.history && this.open === path && rawKey !== this.linesText) { this.setParsed(parsed, rawKey, file, sum); if (fresh) this.scroll.scroll_to_item(0, "top"); changed = true; }
     if (counted) this.publish();
     return changed;
+  }
+
+  async loadCommits(context) {
+    if (!context?.top) return false;
+    const git = (args) => exec("git", [...READ, ...args], { cwd: context.top, on: context.on });
+    const [log, local] = await Promise.all([
+      git(["log", `-${COMMITS_SHOWN}`, "--no-color", "--format=%H %s"]),
+      git(["rev-list", `-${COMMITS_SHOWN}`, "HEAD", "--not", "--remotes"]),
+    ]);
+    if (!this.current(context)) return false;
+    const text = log.code === 0 ? log.stdout : "", unpushed = local.code === 0 ? local.stdout : "";
+    if (`${text}\0${unpushed}` === this.commitsText) return false;
+    this.commitsText = `${text}\0${unpushed}`;
+    const ahead = new Set(unpushed.split("\n").filter(Boolean));
+    this.commits = text.split("\n").filter(Boolean).map((line) => {
+      const at = line.indexOf(" "), sha = line.slice(0, at);
+      return { sha, subject: line.slice(at + 1), unpushed: ahead.has(sha) };
+    });
+    return true;
+  }
+
+  openNewest(cx) {
+    if (this.history && !this.commit && this.commits.length) this.openCommit(this.commits[0].sha, cx);
+  }
+
+  async loadCommitFile(commit, path, context, fresh = false) {
+    const file = commit?.files?.find((f) => f.path === path);
+    if (!file || !context?.top) return false;
+    const whole = this.whole;
+    const r = await exec("git", [...READ, ...SHOW, "--full-index", `--unified=${whole ? WHOLE : CONTEXT}`, "--no-ext-diff", "--no-textconv", "--no-color", commit.sha, "--", path], { cwd: context.top, on: context.on });
+    if (r.code !== 0) throw new Error(r.stderr);
+    if (!this.current(context) || !this.history || this.commit !== commit || commit.open !== path || this.whole !== whole) return false;
+    const rawKey = `commit\0${commit.sha}\0${whole ? "whole" : "ctx"}\0${r.stdout}`;
+    if (rawKey === this.linesText) return false;
+    let parsed = parseDiff(r.stdout);
+    if (!parsed.hunks.length && !parsed.note) parsed = { note: file.binary || parsed.binary ? "Binary file changed" : "No text diff available", hunks: [] };
+    this.setParsed(parsed, rawKey, file, diffChangesHash(parsed));
+    if (fresh) this.scroll.scroll_to_item(0, "top");
+    return true;
+  }
+
+  openPath() {
+    return this.history ? this.commit?.open ?? null : this.open;
+  }
+
+  loadPath(path, context, fresh) {
+    return this.history ? this.loadCommitFile(this.commit, path, context, fresh) : this.load(path, context, fresh);
+  }
+
+  setView(history, cx) {
+    if (this.history === history) return;
+    this.history = history; this.whole = false; this.gapBusy = null; this.hoverRow = null; this.note = null; this.setLines([]);
+    const path = this.openPath(), context = this.context;
+    cx.spawn(async (cx) => {
+      try {
+        if (history) { await this.loadCommits(context); this.openNewest(cx); }
+        if (path) await this.loadPath(path, context, true);
+      } catch (e) {
+        if (this.current(context) && this.history === history && this.openPath() === path) this.note = `Cannot preview this diff: ${e}`;
+      }
+      cx.notify();
+    });
+    cx.notify();
+  }
+
+  openCommit(sha, cx) {
+    const context = this.context, found = this.commits.find((c) => c.sha === sha);
+    if (!context?.top || !found || this.commit?.sha === sha) return;
+    const commit = { ...found, files: null, open: null, collapsed: new Set(), collapsedRev: 0 };
+    this.commit = commit; this.whole = false; this.gapBusy = null; this.hoverRow = null; this.note = null; this.setLines([]);
+    cx.spawn(async (cx) => {
+      try {
+        const show = (args) => exec("git", [...READ, ...SHOW, "-z", ...args, sha], { cwd: context.top, on: context.on });
+        const [names, nums] = await Promise.all([show(["--name-status"]), show(["--numstat"])]);
+        if (this.commit !== commit) return;
+        for (const r of [names, nums]) if (r.code !== 0) throw new Error(r.stderr);
+        const stats = {};
+        for (const entry of nums.stdout.split("\0")) {
+          const [a, d, ...parts] = entry.split("\t");
+          if (parts.length) stats[parts.join("\t")] = { add: Number(a) || 0, del: Number(d) || 0, binary: a === "-" };
+        }
+        const fields = names.stdout.split("\0"), files = [];
+        for (let i = 0; i + 1 < fields.length; i += 2) {
+          const s = fields[i].trim(), path = fields[i + 1];
+          if (!s || !path) continue;
+          files.push({ path, status: s === "A" || s === "D" ? s : "M", ...(stats[path] ?? { add: 0, del: 0 }) });
+        }
+        commit.files = files;
+        commit.open = treeRows(files, commit.collapsed).find((row) => !row.dir)?.file.path ?? null;
+        cx.notify();
+        if (commit.open) await this.loadCommitFile(commit, commit.open, context, true);
+      } catch (e) {
+        if (this.commit === commit) { commit.files ??= []; this.note = `Cannot read this commit: ${e?.message ?? e}`; }
+      }
+      cx.notify();
+    });
+    cx.notify();
+  }
+
+  treeOwner() {
+    return this.history && this.commit ? this.commit : this;
   }
 
   setLines(lines) {
@@ -840,13 +945,14 @@ export default class MyDiff extends View {
   }
 
   toggleWhole(cx) {
-    if (!this.open) return;
+    const path = this.openPath();
+    if (!path) return;
     this.whole = !this.whole;
     this.note = null;
-    const path = this.open, context = this.context;
+    const context = this.context;
     cx.spawn(async (cx) => {
-      try { await this.load(path, context, true); }
-      catch (e) { if (this.current(context) && this.open === path) this.note = `Cannot preview this diff: ${e}`; }
+      try { await this.loadPath(path, context, true); }
+      catch (e) { if (this.current(context) && this.openPath() === path) this.note = `Cannot preview this diff: ${e}`; }
       cx.notify();
     });
     cx.notify();
@@ -945,22 +1051,24 @@ export default class MyDiff extends View {
   }
 
   pick(path, cx) {
-    if (this.open === path) return;
-    this.open = path; this.whole = false; this.gapBusy = null; this.hoverRow = null; this.setLines([]); this.note = null;
+    if (this.openPath() === path) return;
+    if (this.history) { if (!this.commit) return; this.commit.open = path; } else this.open = path;
+    this.whole = false; this.gapBusy = null; this.hoverRow = null; this.setLines([]); this.note = null;
     const context = this.context;
     cx.spawn(async (cx) => {
-      try { await this.load(path, context, true); }
-      catch (e) { if (this.current(context) && this.open === path) this.note = `Cannot preview this diff (too large or unreadable): ${e}`; }
+      try { await this.loadPath(path, context, true); }
+      catch (e) { if (this.current(context) && this.openPath() === path) this.note = `Cannot preview this diff (too large or unreadable): ${e}`; }
       cx.notify();
     });
     cx.notify();
   }
 
   toggleDir(row, cx) {
-    if (row.open) this.collapsed.add(row.path);
-    else for (const folder of row.chain) this.collapsed.delete(folder);
-    this.collapsedRev++;
-    this.publish();
+    const owner = this.treeOwner();
+    if (row.open) owner.collapsed.add(row.path);
+    else for (const folder of row.chain) owner.collapsed.delete(folder);
+    owner.collapsedRev++;
+    if (owner === this) this.publish();
     cx.notify();
   }
 
@@ -985,9 +1093,10 @@ export default class MyDiff extends View {
   }
 
   tree() {
-    if (this.treeFiles !== this.files || this.treeRev !== this.collapsedRev) {
-      this.treeFiles = this.files; this.treeRev = this.collapsedRev;
-      this.treeCache = treeRows(this.files, this.collapsed);
+    const owner = this.treeOwner(), files = owner.files ?? NO_FILES;
+    if (this.treeFiles !== files || this.treeRev !== owner.collapsedRev) {
+      this.treeFiles = files; this.treeRev = owner.collapsedRev;
+      this.treeCache = treeRows(files, owner.collapsed);
       this.treeIndex = new Map(this.treeCache.map(row => [row.key, row]));
     }
     return this.treeCache;
@@ -1136,7 +1245,7 @@ export default class MyDiff extends View {
     if (m.control || m.alt || m.platform) return;
     if (e.key === "s") this.setMode(this.activeSide ? "unified" : "split", cx);
     else if (e.key === "w") this.toggleWhole(cx);
-    else if (e.key === "v") this.toggleViewed(cx);
+    else if (e.key === "v" && !this.history) this.toggleViewed(cx);
     else return;
     cx.stop_propagation();
   }
@@ -1153,7 +1262,7 @@ export default class MyDiff extends View {
   }
 
   treeRow(row, t) {
-    const dir = row.dir, f = row.file, selected = !dir && this.open === f.path, viewed = !dir && this.isViewed(f);
+    const dir = row.dir, f = row.file, selected = !dir && this.openPath() === f.path, viewed = !dir && !this.history && this.isViewed(f);
     const color = dir ? t.foreground : viewed ? t.dim : t[STATUS_COLORS[f.status]] ?? t.dim;
     const guides = Array.from({ length: row.depth }, (_, i) => div().absolute().top(0).bottom(0).left(16 + i * 16).w(1).bg(t.border));
     return div().id(row.key).relative().h(26).w_full().flex_none().cursor_pointer()
@@ -1169,6 +1278,26 @@ export default class MyDiff extends View {
       .when(selected, (e) => e.child(div().absolute().inset_0().border_1().border_color(t.input)));
   }
 
+  commitRow(commit, t) {
+    const selected = this.commit?.sha === commit.sha;
+    return div().id(`commit:${commit.sha}`).relative().h(COMMIT_ROW).w_full().flex_none().cursor_pointer()
+      .when(selected, (e) => e.bg(t.selected)).when(!selected, (e) => e.hover((s) => s.bg(t.hover)))
+      .child(h_flex().size_full().px(14).gap(8).items_center()
+        .child(div().flex_1().min_w(0).truncate().child(commit.subject))
+        .when(commit.unpushed, (e) => e.child(div().id(`unpushed:${commit.sha}`).size(18).flex_none().flex().items_center().justify_center()
+          .rounded(4).border_1().border_color(t.border).bg(t.raised).tooltip("Not pushed")
+          .child(svg("assets/arrow-up.svg").size(12).text_color(t.muted)))))
+      .when(selected, (e) => e.child(div().absolute().inset_0().border_1().border_color(t.input)));
+  }
+
+  historyEmpty() {
+    if (!this.root) return this.loading ? LOADING : "No folder";
+    const commit = this.commit;
+    if (!commit) return this.commitsText === null ? "Loading commits…" : this.commits.length ? "Select a commit to view its changes" : "No commits";
+    if (!commit.files) return "Loading commit…";
+    return !commit.files.length ? "No changes in this commit" : commit.open ? "" : "Select a file to view its changes";
+  }
+
   render(cx) {
     if (this.notesView) return this.notesView.render(cx);
     this.refreshIfDue(cx);
@@ -1179,9 +1308,10 @@ export default class MyDiff extends View {
       this.lastNotesJson = notesJson;
       localStorage.setItem(NOTES_KEY, notesJson);
     }
+    const history = this.history, commit = history ? this.commit : null, openPath = this.openPath();
     const repoNotes = this.root ? (notesAll[this.repoKey()] ?? []) : [];
     const noted = new Set();
-    if (this.open && this.doc?.anchors) {
+    if (!history && this.open && this.doc?.anchors) {
       for (const n of repoNotes) {
         if (n.path !== this.open) continue;
         const m = relocateAnchor(n.anchor, this.doc.anchors);
@@ -1189,16 +1319,16 @@ export default class MyDiff extends View {
       }
     }
     const t = theme(), size = settings().font_size, family = settings().font_family;
-    const style = { t, height: rowHeight(size), gutter: this.gutter(size), plus: tint(t.ansi2), minus: tint(t.ansi1), plusWord: tint(t.ansi2, "48"), minusWord: tint(t.ansi1, "48"), emptySide: tint(t.raised, "70"), noted, hoverRow: this.hoverRow };
+    const style = { t, height: rowHeight(size), gutter: this.gutter(size), plus: tint(t.ansi2), minus: tint(t.ansi1), plusWord: tint(t.ansi2, "48"), minusWord: tint(t.ansi1, "48"), emptySide: tint(t.raised, "70"), noted, hoverRow: history ? null : this.hoverRow };
     const { width: savedWidth, collapsed } = this.layout();
     const treeWidth = this.clampTree(this.dragWidth ?? savedWidth);
-    const diffWidth = this.viewPx / zoom() - (collapsed ? 0 : treeWidth + DIVIDER_HIT);
+    const diffWidth = this.viewPx / zoom() - (collapsed ? 0 : treeWidth + DIVIDER_HIT + (history ? FILES_WIDTH : 0));
     const side = this.diffLayout(diffWidth, size) === "split";
     this.activeSide = side;
     const rows = this.doc ? (side ? this.doc.split : this.doc.unified) : [];
-    const shown = this.files.find((f) => f.path === this.open);
-    const shownViewed = this.isViewed(shown);
-    const empty = this.error || (!this.files.length ? (this.loading ? LOADING : this.root ? "No uncommitted changes" : "No folder") : this.open ? "" : "Select a file to view its changes");
+    const shown = (history ? commit?.files ?? NO_FILES : this.files).find((f) => f.path === openPath);
+    const shownViewed = !history && this.isViewed(shown);
+    const empty = this.error || (history ? this.historyEmpty() : !this.files.length ? (this.loading ? LOADING : this.root ? "No uncommitted changes" : "No folder") : this.open ? "" : "Select a file to view its changes");
     this.showedLoading = empty === LOADING;
     const list = v_virtual_list("my-diff-rows", rows.length, style.height, (i) => String(i),
       (range) => rows.slice(range.start, range.end).map((row, idx) => side ? this.splitRow(row, range.start + idx, style) : this.unifiedRow(row, range.start + idx, style)))
@@ -1207,7 +1337,7 @@ export default class MyDiff extends View {
         const row = rows[Number(key)], pos = this.downPos;
         this.downPos = null;
         if (row?.kind === "gap") { this.expandGap(this.doc, row, cx); return; }
-        if (!row || !pos) return;
+        if (!row || !pos || history) return;
         if (side) {
           const mid = (pos.w + 1) / 2;
           if (pos.x <= 24 && (row.left?.kind === "-" || row.left?.kind === "+")) this.noteAt("old", row.left.n);
@@ -1237,17 +1367,17 @@ export default class MyDiff extends View {
       .child(list);
     const diffPane = v_flex().flex_1().min_w(0).min_h(0)
       .child(h_flex().h(34).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border).text_size(12)
-        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(this.open ?? ""))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(openPath ?? ""))
         .when(shown?.add > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${shown.add}`)))
         .when(shown?.del > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`-${shown.del}`)))
-        .when(Boolean(this.open), (e) => e.child(h_flex().flex_none().gap(6).items_center()
+        .when(Boolean(openPath), (e) => e.child(h_flex().flex_none().gap(6).items_center()
           .child(h_flex().flex_none().rounded(6).gap(1).p(2).bg(t.surface)
             .child(this.barButton(t, "md-unified", "Unified", this.mode === "unified", (cx) => this.setMode("unified", cx), "Show one column (S)"))
             .child(this.barButton(t, "md-split", "Split", this.mode === "split", (cx) => this.setMode("split", cx), "Show side by side (S)"))
             .child(this.barButton(t, "md-auto", "Auto", this.mode === "auto", (cx) => this.setMode("auto", cx), "Choose layout automatically")))
           .child(this.barButton(t, "md-whole", "Whole file", this.whole, (cx) => this.toggleWhole(cx), this.whole ? "Show changes only (W)" : "Show the whole file (W)"))
-          .child(this.barButton(t, "md-viewed", "Viewed", shownViewed, (cx) => this.toggleViewed(cx), shownViewed ? "Unmark viewed (V)" : "Mark viewed and go to next (V)", "assets/check.svg"))))
-        .when(Boolean(this.root), (e) => e.child(this.barButton(t, "md-notes", repoNotes.length ? `Notes (${repoNotes.length})` : "Notes", false, () => this.openNotes(), "View and copy review notes"))))
+          .when(!history, (e) => e.child(this.barButton(t, "md-viewed", "Viewed", shownViewed, (cx) => this.toggleViewed(cx), shownViewed ? "Unmark viewed (V)" : "Mark viewed and go to next (V)", "assets/check.svg")))))
+        .when(!history && Boolean(this.root), (e) => e.child(this.barButton(t, "md-notes", repoNotes.length ? `Notes (${repoNotes.length})` : "Notes", false, () => this.openNotes(), "View and copy review notes"))))
       .child(div().flex_1().min_h(0).relative().when(Boolean(family), (e) => e.font_family(family)).text_size(size)
         .child(side ? wrap(0) : div().id("my-diff-x").size_full().overflow_x_scrollbar()
           .child(wrap(minW)))
@@ -1255,13 +1385,27 @@ export default class MyDiff extends View {
         .when(!rows.length && Boolean(empty), (e) => e.child(div().absolute().inset_0().flex().items_center().justify_center().text_size(13).text_color(t.dim).child(empty)))
         .when(Boolean(this.doc?.cut), (e) => e.child(div().absolute().bottom(8).right(16).px(8).py(3).rounded(6).bg(t.raised).text_size(11).text_color(t.muted).child(`Only the first ${DIFF_MOST} lines are shown`))))
       .when(Boolean(this.note), (e) => e.child(div().px(14).py(8).text_size(11).text_color(t.ansi1).child(this.note)));
-    const tree = this.tree();
+    const listBox = (id, items, keyOf, row, click, height = 26) => div().flex_1().min_h(0).relative()
+      .child(div().absolute().inset_0().py(4).child(v_virtual_list(id, items.length, height, (i) => keyOf(items[i]),
+        (range) => items.slice(range.start, range.end).map(row)).on_item_click(click).size_full()))
+      .child(Scrollbar.vertical(id).absolute().inset_0());
+    const tree = history && !commit ? NO_FILES : this.tree();
+    const switcher = h_flex().h(34).flex_none().px(8).items_center().border_b(1).border_color(t.border)
+      .child(h_flex().flex_none().rounded(6).gap(1).p(2).bg(t.raised)
+        .child(this.barButton(t, "md-changes", "Changes", !history, (cx) => this.setView(false, cx), "Show uncommitted changes"))
+        .child(this.barButton(t, "md-history", "History", history, (cx) => this.setView(true, cx), "Show commits")));
+    const fileList = (id) => listBox(id, tree, (row) => row.key, (row) => this.treeRow(row, t), (key, cx) => this.pickRow(key, cx));
+    const count = commit?.files?.length;
+    const filesPane = history && v_flex().w(FILES_WIDTH).flex_none().min_h(0).border_r(1).border_color(t.border)
+      .child(h_flex().h(34).flex_none().px(12).items_center().border_b(1).border_color(t.border).text_size(12).text_color(t.muted)
+        .child(div().truncate().child(count === undefined ? "" : `${count} file${count === 1 ? "" : "s"}`)))
+      .child(fileList("my-diff-commit-files"));
     const treePane = v_flex().w(treeWidth).flex_none().min_h(0)
-      .child(div().flex_1().min_h(0).relative()
-        .child(div().absolute().inset_0().py(4).child(v_virtual_list("my-diff-files", tree.length, 26, (i) => tree[i].key,
-          (range) => tree.slice(range.start, range.end).map((row) => this.treeRow(row, t))).on_item_click((key, cx) => this.pickRow(key, cx)).size_full()))
-        .child(Scrollbar.vertical("my-diff-files").absolute().inset_0()))
-      .when(this.limited, (e) => e.child(div().px(12).py(4).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files")));
+      .child(switcher)
+      .child(history
+        ? listBox("my-diff-commits", this.commits, (c) => c.sha, (c) => this.commitRow(c, t), (key, cx) => this.openCommit(key, cx), COMMIT_ROW)
+        : fileList("my-diff-files"))
+      .when(!history && this.limited, (e) => e.child(div().px(12).py(4).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files")));
     const hot = Boolean(this.drag) || this.hoverDivider;
     const divider = div().id("my-diff-divider").relative().w(DIVIDER_HIT).flex_none().cursor_col_resize()
       .on_hover((hovered, cx) => { this.hoverDivider = hovered; cx.notify(); })
@@ -1278,6 +1422,6 @@ export default class MyDiff extends View {
       .on_window_mouse_move((e, cx) => this.moveDrag(e, cx))
       .on_window_mouse_up("left", (_e, cx) => this.endDrag(cx))
       .size_full().min_h(0).overflow_hidden().bg(t.background).text_color(t.foreground).text_size(13)
-      .child(h_flex().flex_1().min_h(0).items_stretch().when(!collapsed, (e) => e.child(treePane).child(divider)).child(diffPane));
+      .child(h_flex().flex_1().min_h(0).items_stretch().when(!collapsed, (e) => e.child(treePane).child(divider)).when(!collapsed && history, (e) => e.child(filesPane)).child(diffPane));
   }
 }
