@@ -581,7 +581,6 @@ export default class Composer extends View {
     const projectLabel = this.target?.machine ? `${projectName} · ${this.target.machine}` : projectName;
     const projectColor = this.target?.color || t.dim;
     const modKey = window()?.platform === "macos" ? "⌘" : "Ctrl";
-    const topPad = Math.max(40, Math.min(145, Math.round(this.h * 0.18)));
 
     const kbd = (label) => div().px(5).py(2).rounded(5).border_1().border_color(t.border).bg(t.surface)
       .text_size(10).text_color(t.dim).child(label);
@@ -652,7 +651,7 @@ export default class Composer extends View {
 
     const popover = this.menu ? this.renderPopover(t, agent, levels) : null;
 
-    const wrap = v_flex().w_full().max_w(640).relative().gap(GAP)
+    const wrap = v_flex().w_full().max_w(880).relative().gap(GAP)
       .child(header)
       .child(card)
       .when(Boolean(this.error), (el) => el.child(div().px(4).text_size(12).text_color(t.ansi1 ?? t.blocked).child(this.error)))
@@ -667,7 +666,7 @@ export default class Composer extends View {
       .border_color(t.border)
       .bg(t.background)
       .px(28)
-      .pt(topPad)
+      .justify_center()
       .items_center()
       .track_focus(this.handle)
       .on_size_change((size, cx) => {
