@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Button, TextareaState, Textarea } from "gpui-base";
-import { settings, theme, spaces, panes, knownAgents, run, exec, home, checking, shared, setShared, nextCommand, readTextFile, window, layout } from "herdr";
+import { settings, theme, spaces, panes, knownAgents, run, exec, home, checking, shared, setShared, nextCommand, readTextFile, layout } from "herdr";
 
 const TARGET_KEY = "my-composer.target";
 const PREFS_KEY = "my-composer.preferences";
@@ -19,7 +19,71 @@ const BOTTOM_H = 50;
 const CARD_H = TEXTAREA_H + BOTTOM_H + 2;
 const POPOVER_TOP = HEADER_H + GAP + CARD_H + 6;
 
+const SKILL_TRIGGER = { claude: "/", antigravity: "/", codex: "$" };
+const SKILL_DIRS = {
+  claude: { user: [".claude/skills"], project: [".claude/skills"] },
+  codex: { user: [".codex/skills"], project: [".codex/skills"] },
+  antigravity: { user: [".gemini/config/skills"], project: [".agents/skills"] },
+};
+const SKILL_TTL = 10 * 60 * 1000;
+const SKILL_ROWS = 6;
+const SKILL_CONTEXTS = ["Input", "TextArea", "Textarea", "Editor", "MultiLineInput"];
+const SKILL_KEYS = [
+  ["tab", "composer_skill_accept"],
+  ["enter", "composer_skill_accept"],
+  ["down", "composer_skill_next"],
+  ["up", "composer_skill_prev"],
+  ["escape", "composer_skill_close"],
+];
+const SKILL_QUERY = /(?:^|\s)([/$])([\w.-]*)$/;
+
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : "Default");
+
+function expandTokens(content) {
+  const spans = [...content.tokens].sort((a, b) => a.range.start - b.range.start);
+  let out = "";
+  let pos = 0;
+  for (const { range, token } of spans) {
+    out += content.text.slice(pos, range.start);
+    if (out && !/\s$/.test(out)) out += " ";
+    out += token.text;
+    pos = range.end;
+    if (content.text[pos] && !/\s/.test(content.text[pos])) out += " ";
+  }
+  return out + content.text.slice(pos);
+}
+
+async function listSkills(kind, folder, machine) {
+  const spec = SKILL_DIRS[kind];
+  if (!spec) return [];
+  const base = machine ? "" : `${home()}/`;
+  const root = (folder ?? "").replace(/\/+$/, "");
+  const dirs = [
+    ...spec.user.map((d) => `${base}${d}`),
+    ...(root ? spec.project.map((d) => `${root}/${d}`) : []),
+  ];
+  const find = ["-L", ...dirs, "-maxdepth", "2", "-name", "SKILL.md"];
+  const opts = { on: machine, timeout: 10000 };
+  const [names, descriptions] = await Promise.all([
+    exec("find", find, opts),
+    exec("find", [...find, "-exec", "grep", "-H", "-m1", "-E", "^description:", "{}", "+"], opts),
+  ]);
+  const described = new Map();
+  for (const line of descriptions.stdout.split("\n")) {
+    const at = line.indexOf("/SKILL.md:");
+    if (at < 0) continue;
+    const value = line.slice(at + "/SKILL.md:".length).replace(/^description:\s*/, "").replace(/^["']|["']$/g, "");
+    if (value && !/^[>|][+-]?$/.test(value)) described.set(line.slice(0, at + "/SKILL.md".length), value);
+  }
+  const found = new Map();
+  for (const raw of names.stdout.split("\n")) {
+    const path = raw.trim();
+    if (!path.endsWith("/SKILL.md")) continue;
+    const name = path.split("/").slice(-2)[0];
+    if (!found.has(name)) found.set(name, { name, description: described.get(path) ?? "" });
+  }
+  return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
 const short = (text, max = 28) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
 function family(agent) {
@@ -252,11 +316,18 @@ export default class Composer extends View {
     this.revision = 0;
     this.handle = cx.focus_handle();
     this.input = TextareaState.new({ value: "", placeholder: "What would you like to work on?", rows: 4 });
-    this.input.on("change", (_e, cx) => { this.error = ""; cx.notify(); });
-    this.input.on("submit", (e, cx) => { if (e.secondary) this.submit(cx); });
+    this.skills = new Map();
+    this.skillQuery = null;
+    this.skillIndex = 0;
+    this.input.on("change", (_e, cx) => { this.error = ""; this.updateSkillQuery(cx); cx.notify(); });
+    this.input.on("paste_other", (_e, cx) => this.pasteImage(cx));
+    this.input.on("submit", (e, cx) => { if (e.secondary || !e.shift) this.submit(cx); });
     this.input.on("focus", (_e, cx) => { this.inputFocused = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.inputFocused = false; cx.notify(); });
     if (checking()) return;
+    cx.bind_keys(SKILL_CONTEXTS.flatMap((name) => SKILL_KEYS.map(([keystroke, action]) => (
+      { keystroke, action, context: `SkillList > ${name}` }
+    ))));
     this.syncTarget(cx);
     cx.spawn(async (cx) => {
       for (;;) {
@@ -391,8 +462,125 @@ export default class Composer extends View {
     } catch {}
   }
 
+  currentKind() {
+    return family(this.agents.find((a) => a.key === this.agentKey));
+  }
+
+  skillKey(kind) {
+    return `${this.target?.machine ?? ""}|${this.target?.folder ?? ""}|${kind}`;
+  }
+
+  ensureSkills(kind, cx) {
+    const key = this.skillKey(kind);
+    const entry = this.skills.get(key);
+    if (entry && (entry.loading || Date.now() - entry.at < SKILL_TTL)) return;
+    const machine = this.target?.machine ?? null;
+    const folder = this.target?.folder ?? null;
+    this.skills.set(key, { at: entry?.at ?? 0, list: entry?.list ?? [], loading: true });
+    cx.spawn(async (cx) => {
+      let list = entry?.list ?? [];
+      try { list = await listSkills(kind, folder, machine); } catch {}
+      this.skills.set(key, { at: Date.now(), list, loading: false });
+      cx.notify();
+    });
+  }
+
+  updateSkillQuery(cx) {
+    const kind = this.currentKind();
+    const trigger = SKILL_TRIGGER[kind];
+    const range = this.input.selected_range();
+    const found = trigger && range.start === range.end
+      ? this.input.value().slice(0, range.end).match(SKILL_QUERY)
+      : null;
+    if (!found || found[1] !== trigger) {
+      this.skillQuery = null;
+      return;
+    }
+    this.skillQuery = { start: range.end - found[2].length - 1, end: range.end, text: found[2].toLowerCase() };
+    this.skillIndex = 0;
+    this.ensureSkills(kind, cx);
+  }
+
+  skillState() {
+    if (!this.skillQuery) return { rows: [], loading: false };
+    const entry = this.skills.get(this.skillKey(this.currentKind()));
+    const q = this.skillQuery.text;
+    const list = entry?.list ?? [];
+    const lower = (s) => s.name.toLowerCase();
+    const rows = [
+      ...list.filter((s) => lower(s).startsWith(q)),
+      ...list.filter((s) => !lower(s).startsWith(q) && lower(s).includes(q)),
+    ].slice(0, SKILL_ROWS);
+    return { rows, loading: Boolean(entry?.loading) && !list.length };
+  }
+
+  skillMove(step, cx) {
+    const rows = this.skillState().rows;
+    if (!rows.length) return;
+    const at = Math.min(this.skillIndex, rows.length - 1);
+    this.skillIndex = (at + step + rows.length) % rows.length;
+    cx.notify();
+  }
+
+  skillPick(cx) {
+    const rows = this.skillState().rows;
+    if (rows.length) this.acceptSkill(rows[Math.min(this.skillIndex, rows.length - 1)], cx);
+  }
+
+  acceptSkill(skill, cx) {
+    const q = this.skillQuery;
+    if (!q) return;
+    this.skillQuery = null;
+    this.input.set_selected_range({ start: q.start, end: q.end });
+    this.input.replace(`${SKILL_TRIGGER[this.currentKind()]}${skill.name} `);
+    this.input.focus();
+    cx.notify();
+  }
+
+  taskText() {
+    return expandTokens(this.input.content()).trim();
+  }
+
+  pasteImage(cx) {
+    if (this.target?.machine) {
+      this.error = "Image paste works for local projects only.";
+      cx.notify();
+      return;
+    }
+    const stamp = Date.now();
+    const dir = `${home()}/.cache/my-composer`;
+    const file = `${dir}/paste-${stamp}.png`;
+    cx.spawn(async (cx) => {
+      try {
+        await exec("mkdir", ["-p", dir]);
+        const r = await exec("osascript", [
+          "-e", `set f to open for access POSIX file "${file}" with write permission`,
+          "-e", "try",
+          "-e", "write (the clipboard as «class PNGf») to f",
+          "-e", "close access f",
+          "-e", "on error",
+          "-e", "close access f",
+          "-e", "error number -128",
+          "-e", "end try",
+        ]);
+        if (r.code !== 0) {
+          await exec("rm", ["-f", file]);
+          this.error = "The clipboard has no image.";
+        } else {
+          const n = this.input.tokens().filter((s) => s.token.id.startsWith("img-")).length + 1;
+          this.input.replace_with_token({ id: `img-${stamp}`, text: `@${file}`, label: `Image #${n}` });
+          this.input.focus();
+        }
+      } catch (e) {
+        this.error = `Could not paste the image: ${e?.message ?? e}`;
+      }
+      cx.notify();
+    });
+  }
+
   close(cx) {
     this.menu = null;
+    this.skillQuery = null;
     this.error = "";
     this.input.blur();
     run("layout.select", { stack: "work-stack", child: "main" });
@@ -413,7 +601,7 @@ export default class Composer extends View {
 
   submit(cx) {
     if (this.pending || this.loading) return;
-    const task = this.input.value().trim();
+    const task = this.taskText();
     if (!task) return;
     try {
       const agent = this.agents.find((a) => a.key === this.agentKey);
@@ -429,9 +617,11 @@ export default class Composer extends View {
       const before = new Set(spaces().flatMap((s) => (s.tabs ?? []).map((t) => t.id)));
       this.pending = true;
       this.menu = null;
+      this.skillQuery = null;
       this.error = "";
       this.savePrefs();
       this.input.set_value("");
+      cx.timer.after(0, () => this.input.set_value(""));
       this.input.blur();
       run(req.name, req.args);
       run("layout.select", { stack: "work-stack", child: "main" });
@@ -515,6 +705,7 @@ export default class Composer extends View {
           this.reconcileSelection();
           this.savePrefs();
           this.menu = null;
+          this.skillQuery = null;
           this.input.focus();
           cx.notify();
         }, agentIcon(a, 14, t.muted)))
@@ -574,13 +765,12 @@ export default class Composer extends View {
     const levels = effortOptions(agent, this.model, this.models);
     const hasModels = this.models.length > 0;
     const hasEfforts = levels.length > 0;
-    const ready = !this.pending && !this.loading && Boolean(agent) && Boolean(this.input.value().trim());
+    const ready = !this.pending && !this.loading && Boolean(agent) && Boolean(this.taskText());
     const modelName = this.models.find((m) => m.id === this.model)?.name || "Default";
     const effortName = this.effort ? cap(this.effort) : "Default";
     const projectName = this.target?.name || this.target?.folder?.split("/").filter(Boolean).pop() || "~";
     const projectLabel = this.target?.machine ? `${projectName} · ${this.target.machine}` : projectName;
     const projectColor = this.target?.color || t.dim;
-    const modKey = window()?.platform === "macos" ? "⌘" : "Ctrl";
 
     const kbd = (label) => div().px(5).py(2).rounded(5).border_1().border_color(t.border).bg(t.surface)
       .text_size(10).text_color(t.dim).child(label);
@@ -610,9 +800,19 @@ export default class Composer extends View {
       .on_click((_e, cx) => this.submit(cx))
       .child(svg("assets/arrow-up.svg").size(16).flex_none());
 
+    const skills = this.menu ? { rows: [], loading: false } : this.skillState();
+    const trigger = SKILL_TRIGGER[this.currentKind()];
+    const skillOpen = skills.rows.length > 0;
+
     const card = v_flex().w_full().h(CARD_H).rounded(14).border_1()
       .border_color(this.inputFocused ? t.accent : t.border).bg(t.chrome)
-      .child(Textarea.new(this.input).h(TEXTAREA_H).px(18).py(14).text_size(14).text_color(t.foreground))
+      .child(div().w_full().when(skillOpen, (el) => el.key_context("SkillList"))
+        .child(Textarea.new(this.input).h(TEXTAREA_H).px(18).py(14).text_size(14).text_color(t.foreground)
+          .token((tk) => h_flex().gap(5).px(7).items_center().rounded(6).border_1()
+            .border_color(tk.selected ? t.accent : t.border).bg(t.surface)
+            .text_size(12).text_color(t.muted)
+            .child(svg("assets/file.svg").size(12).flex_none())
+            .child(div().child(tk.token.label ?? tk.token.text)))))
       .child(h_flex().h(BOTTOM_H).px(12).items_center().gap(6).border_t(1).border_color(t.border)
         .child(this.pill("pill-agent", t, [
           agentIcon(agent, 14, t.foreground),
@@ -629,7 +829,7 @@ export default class Composer extends View {
           chevron(),
         ], this.menu === "effort", (cx) => this.toggleMenu("effort", cx))))
         .child(div().flex_1())
-        .child(h_flex().gap(4).mr(4).items_center().child(kbd(modKey)).child(kbd("Enter")))
+        .child(h_flex().gap(4).mr(4).items_center().child(kbd("Enter")))
         .child(sendBtn));
 
     const quickBtn = (id, iconPath, label, action) => Button.new(id).h(31).px(12).rounded(8)
@@ -649,7 +849,23 @@ export default class Composer extends View {
         (cx) => this.quickLaunch(this.orchestrator, cx),
       )));
 
-    const popover = this.menu ? this.renderPopover(t, agent, levels) : null;
+    const skillList = skills.rows.length || skills.loading
+      ? v_flex()
+        .absolute().top(HEADER_H + GAP - 6 - (skills.rows.length ? 33 * skills.rows.length + 10 : 44)).left(12).w(460).p(5).gap(2)
+        .rounded(10).border_1().border_color(t.border).bg(t.popover).shadow_xl()
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_mouse_down_out((_e, cx) => { this.skillQuery = null; cx.notify(); })
+        .children(skills.rows.length
+          ? skills.rows.map((sk, i) => Button.new(`skill-${sk.name}`).w_full().h(31).px(8).rounded(7).flex().items_center().gap(10)
+            .text_size(12).text_color(t.foreground).cursor_pointer()
+            .when(i === Math.min(this.skillIndex, skills.rows.length - 1), (el) => el.bg(t.selected))
+            .hover((s) => s.bg(t.hover))
+            .on_click((_e, cx) => this.acceptSkill(sk, cx))
+            .child(div().flex_none().font_medium().child(`${trigger}${sk.name}`))
+            .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(sk.description)))
+          : [div().px(8).py(6).text_size(12).text_color(t.dim).child("Loading skills…")])
+      : null;
+    const popover = this.menu ? this.renderPopover(t, agent, levels) : skillList;
 
     const wrap = v_flex().w_full().max_w(880).relative().gap(GAP)
       .child(header)
@@ -675,6 +891,10 @@ export default class Composer extends View {
           cx.notify();
         }
       })
+      .on_action("composer_skill_accept", (_e, cx) => this.skillPick(cx))
+      .on_action("composer_skill_next", (_e, cx) => this.skillMove(1, cx))
+      .on_action("composer_skill_prev", (_e, cx) => this.skillMove(-1, cx))
+      .on_action("composer_skill_close", (_e, cx) => { this.skillQuery = null; cx.notify(); })
       .on_key_down((e, cx) => {
         if (e.key === "escape") {
           if (this.menu) { this.menu = null; this.input.focus(); cx.notify(); }
