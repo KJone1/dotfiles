@@ -1391,7 +1391,7 @@ export default class MyDiff extends View {
       .child(Scrollbar.vertical(id).absolute().inset_0());
     const tree = history && !commit ? NO_FILES : this.tree();
     const switcher = h_flex().h(34).flex_none().px(8).items_center().border_b(1).border_color(t.border)
-      .child(h_flex().flex_none().rounded(6).gap(1).p(2).bg(t.raised)
+      .child(h_flex().flex_none().rounded(6).gap(1).p(2).bg(t.surface)
         .child(this.barButton(t, "md-changes", "Changes", !history, (cx) => this.setView(false, cx), "Show uncommitted changes"))
         .child(this.barButton(t, "md-history", "History", history, (cx) => this.setView(true, cx), "Show commits")));
     const fileList = (id) => listBox(id, tree, (row) => row.key, (row) => this.treeRow(row, t), (key, cx) => this.pickRow(key, cx));
