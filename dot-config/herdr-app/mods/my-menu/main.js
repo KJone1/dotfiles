@@ -4,7 +4,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, hc, notify, knownAgents, shared, setShared } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, hc, knownAgents, shared, setShared } from "herdr";
 
 const KNOWN = "new-menu.agents";
 
@@ -14,15 +14,7 @@ function place(s) {
   return panes().find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
 }
 
-// A space's checkout: "main" (a repo's own), "linked" (a worktree), or null.
-async function checkout(folder, on) {
-  const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd: folder, on });
-  const common = await exec("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: folder, on });
-  if (top.code !== 0 || common.code !== 0) return null;
-  return common.stdout.trim() === `${top.stdout.trim()}/.git` ? "main" : "linked";
-}
-
-function items(p, git, agents = [], machines = []) {
+function items(p, agents = [], machines = []) {
   p = p ?? {};
   const tg = p.target ?? {};
   switch (p.tab) {
@@ -98,7 +90,6 @@ function items(p, git, agents = [], machines = []) {
       const local = spaces().find((s) => s.id === tg.id)?.machine == null;
       return [
         ["Rename", "space.rename", { id: tg.id }],
-        ...(git ? [["Pull changes", "pull", { id: tg.id }]] : []),
         ...(local ? [["Show history", "history", { id: tg.id }]] : []),
       ];
     }
@@ -115,7 +106,7 @@ function items(p, git, agents = [], machines = []) {
 }
 
 function menuIcon(command) {
-  const name = command.endsWith(".close") || command === "project.remove" || command === "terminal.kill" ? "x" : command.endsWith(".rename") || command === "terminal.alias" ? "square-pen" : command.endsWith(".new") ? "plus" : command === "pull" ? "git-branch" : command === "history" ? "clock" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
+  const name = command.endsWith(".close") || command === "project.remove" || command === "terminal.kill" ? "x" : command.endsWith(".rename") || command === "terminal.alias" ? "square-pen" : command.endsWith(".new") ? "plus" : command === "history" ? "clock" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? "panel-right" : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -140,7 +131,6 @@ export default class Menu extends View {
     this.at = 0;
     this.hovered = null;
     this.keyed = false;
-    this.git = null;
     this.agents = [];
     this.machines = [];
     this.handle = cx.focus_handle();
@@ -172,19 +162,11 @@ export default class Menu extends View {
         cx.notify();
       });
     }
-    const space = p?.tab === "space" && spaces().find((s) => s.id === p.target?.id);
-    const folder = space && place(space);
-    if (folder)
-      cx.spawn(async (cx) => {
-        this.git = await checkout(folder, space.machine).catch(() => null);
-        cx.notify();
-      });
   }
 
   choose(i, cx) {
-    const it = items(props(), this.git, this.agents, this.machines)[i];
+    const it = items(props(), this.agents, this.machines)[i];
     if (!it) return;
-    if (it[1] === "pull") return this.pull(it[2].id, cx);
     if (it[1] === "history") return this.history(it[2].id);
     if (it[1] === "project.add-local") {
       closeOverlay(props()?.overlay);
@@ -268,32 +250,9 @@ export default class Menu extends View {
     });
   }
 
-  // The menu stays open until git ends: closing it would cancel the run.
-  pull(id, cx) {
-    const space = spaces().find((s) => s.id === id);
-    if (!space || this.pulling) return;
-    this.pulling = true;
-    cx.notify();
-    cx.spawn(async (cx) => {
-      let r;
-      try {
-        r = await exec("git", ["pull", "--ff-only"], { cwd: place(space), on: space.machine, timeout: 60000 });
-      } catch (e) {
-        r = { code: 1, stdout: "", stderr: String(e?.message ?? e) };
-      }
-      const ok = r.code === 0;
-      notify({
-        title: ok ? `Pulled ${space.name}` : `Pull failed: ${space.name}`,
-        body: (ok ? r.stdout : r.stderr || r.stdout).trim().slice(-300),
-        level: ok ? "success" : "error",
-      });
-      closeOverlay(props()?.overlay);
-    });
-  }
-
   render(cx) {
     const t = theme();
-    const list = items(props(), this.git, this.agents, this.machines);
+    const list = items(props(), this.agents, this.machines);
     return v_flex()
       .id("menu")
       .track_focus(this.handle)
@@ -330,7 +289,7 @@ export default class Menu extends View {
             .child(div().absolute().top(0).left(0).right(0).bottom(0).rounded(6).bg(t.border)
               .opacity(i === this.hovered || (this.keyed && i === this.at) ? 1 : 0).transition("opacity", { duration: 120, easing: "ease-out" }))
             .child(leadIcon(it, t))
-            .child(div().flex_1().min_w(0).truncate().child(it[1] === "pull" && this.pulling ? "Pulling..." : it[0]))
+            .child(div().flex_1().min_w(0).truncate().child(it[0]))
             .child(div().text_size(12).text_color(t.dim).child(props()?.tab === "project" || props()?.tab === "add-project" ? "" : shortcut(it[1], it[2])))),
         ),
       );
