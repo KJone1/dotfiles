@@ -778,7 +778,9 @@ export default class MyDiff extends View {
   }
 
   openNewest(cx) {
-    if (this.history && !this.commit && this.commits.length) this.openCommit(this.commits[0].sha, cx);
+    if (!this.history) return;
+    if (this.commit && !this.commits.some((c) => c.sha === this.commit.sha)) { this.commit = null; this.note = null; this.setLines([]); }
+    if (!this.commit && this.commits.length) this.openCommit(this.commits[0].sha, cx);
   }
 
   async loadCommitFile(commit, path, context, fresh = false) {
@@ -818,12 +820,13 @@ export default class MyDiff extends View {
       }
       cx.notify();
     });
+    this.publish();
     cx.notify();
   }
 
   openCommit(sha, cx) {
     const context = this.context, found = this.commits.find((c) => c.sha === sha);
-    if (!context?.top || !found || this.commit?.sha === sha) return;
+    if (!context?.top || !found || (this.commit?.sha === sha && !this.commit.failed)) return;
     const commit = { ...found, files: null, open: null, collapsed: new Set(), collapsedRev: 0 };
     this.commit = commit; this.whole = false; this.gapBusy = null; this.hoverRow = null; this.note = null; this.setLines([]);
     cx.spawn(async (cx) => {
@@ -848,8 +851,9 @@ export default class MyDiff extends View {
         cx.notify();
         if (commit.open) await this.loadCommitFile(commit, commit.open, context, true);
       } catch (e) {
-        if (this.commit === commit) { commit.files ??= []; this.note = `Cannot read this commit: ${e?.message ?? e}`; }
+        if (this.commit === commit) { commit.files ??= []; commit.failed = true; this.note = `Cannot read this commit: ${e?.message ?? e}`; }
       }
+      this.publish();
       cx.notify();
     });
     cx.notify();
@@ -1068,7 +1072,7 @@ export default class MyDiff extends View {
     if (row.open) owner.collapsed.add(row.path);
     else for (const folder of row.chain) owner.collapsed.delete(folder);
     owner.collapsedRev++;
-    if (owner === this) this.publish();
+    this.publish();
     cx.notify();
   }
 
@@ -1076,12 +1080,13 @@ export default class MyDiff extends View {
     const fold = shared(FOLD)?.[this.tab];
     if (!fold || fold.at === this.foldAt) return;
     this.foldAt = fold.at;
-    this.collapsed = new Set();
-    if (fold.collapsed) for (const f of this.files) {
+    const owner = this.treeOwner();
+    owner.collapsed = new Set();
+    if (fold.collapsed) for (const f of owner.files ?? NO_FILES) {
       const parts = f.path.split("/").slice(0, -1);
-      parts.forEach((_, i) => this.collapsed.add(parts.slice(0, i + 1).join("/")));
+      parts.forEach((_, i) => owner.collapsed.add(parts.slice(0, i + 1).join("/")));
     }
-    this.collapsedRev++;
+    owner.collapsedRev++;
     cx.spawn(async () => this.publish());
   }
 
@@ -1108,7 +1113,8 @@ export default class MyDiff extends View {
       repo: this.root ? this.root.split("/").filter(Boolean).pop() : "",
       branch: this.branch, files: this.loaded ? this.files.length : null,
       add: this.files.reduce((n, f) => n + f.add, 0), del: this.files.reduce((n, f) => n + f.del, 0),
-      root: this.root, worktrees: this.worktrees, folded: this.collapsed.size > 0,
+      root: this.root, worktrees: this.worktrees, folded: this.treeOwner().collapsed.size > 0,
+      foldable: Boolean((this.history ? this.commit?.files : this.files)?.length),
     };
     // A machine whose layout is still loading lists no tabs: keep its entries.
     const live = machines().every((m) => m.layout === "ready") ? new Set(spaces().flatMap((s) => s.tabs.map((t) => t.id))) : null;

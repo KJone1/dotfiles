@@ -165,7 +165,7 @@ export default class Pane extends View {
       .text_size(13)
       .text_color(t.foreground)
       .child(this.treeToggle(t, p))
-      .when(Boolean(d?.files) && !shared(DIFF_LAYOUT)?.collapsed, (e) => e.child(this.foldToggle(t, p, d)))
+      .when(Boolean(d?.foldable) && !shared(DIFF_LAYOUT)?.collapsed, (e) => e.child(this.foldToggle(t, p, d)))
       .child(svg("assets/git-compare-thin.svg").size(15).flex_none().text_color(t.muted))
       .child(div().font_semibold().child(DIFF_TAB))
       .when(Boolean(d?.repo), (e) => e.child(div().truncate().child(d.repo)))
