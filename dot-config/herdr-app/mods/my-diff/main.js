@@ -2,8 +2,9 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, Textarea, TextareaState, v_virtual_list } from "gpui-base";
 import { spaces, machines, exec, hc, agents, notify, readTextFile, watchFolder, theme, settings, window, shared, setShared, props, openOverlay, closeOverlay, nextCommand, checking } from "herdr";
 
-const HEADER = "my-diff.header", ROOT = "my-diff.root", LAYOUT = "my-diff.layout", FOLD = "my-diff.fold", DETACHED = "detached HEAD", LOADING = "Loading changes…", NOT_A_REPO = "Not a git repository";
+const HEADER = "my-diff.header", ROOT = "my-diff.root", LAYOUT = "my-diff.layout", FOLD = "my-diff.fold", PULL = "my-diff.pull", DETACHED = "detached HEAD", LOADING = "Loading changes…", NOT_A_REPO = "Not a git repository";
 const TREE_WIDTH = 340, TREE_MIN = 160, TREE_MAX_SHARE = 0.6, DIVIDER_HIT = 7, SPLIT_MIN_WIDTH = 760, MODE_KEY = "my-diff.mode", VIEWED_KEY = "my-diff.viewed", VIEWED_MOST = 800, NOTES_KEY = "my-diff.notes", NOTES_SHARED = "my-diff.notes";
+const SECTION_WEIGHT = 6, SECTION_MIN_H = 84, SECTION_GAP = 8, SECTION_PAD = 8, GRIP_W = 28;
 const CONTEXT = 3, WHOLE = 100000, GAP_LINES = 80, EXPANDED_LINES = 640, COMMITS_SHOWN = 50, COMMIT_ROW = 48, FILES_WIDTH = 260, NO_FILES = [];
 const COMPOSER_H = 94, NOTE_LINE_H = 18, NOTE_CHROME_H = 48, DIM_DELAY_MS = 150, SCROLLBAR_W = 6;
 const SHOW = ["show", "--format=", "--diff-merges=first-parent", "--no-renames"];
@@ -732,6 +733,9 @@ class SendNotes {
 }
 
 const SHORTCUTS = [
+  ["1", "Focus Files section"],
+  ["2", "Focus Commits section"],
+  ["p", "Pull changes"],
   ["s", "Switch Unified and Split view"],
   ["w", "Toggle Whole file and changes only"],
   ["v", "Mark file as Viewed and open next"],
@@ -785,8 +789,9 @@ export default class MyDiff extends View {
       return;
     }
     this.files = []; this.loaded = false; this.doc = null; this.linesText = ""; this.longest = 0; this.gutterChars = 4; this.collapsed = new Set(); this.collapsedRev = 0; this.worktrees = [];
-    this.drag = null; this.dragWidth = null; this.hoverDivider = false; this.viewPx = 0; this.whole = false; this.gapBusy = null; this.hoverRow = null;
+    this.drag = null; this.dragWidth = null; this.hoverDivider = false; this.viewPx = 0; this.viewH = 0; this.sectionSplit = null; this.sectionDrag = null; this.hoverGrip = false; this.whole = false; this.gapBusy = null; this.hoverRow = null;
     this.history = false; this.commits = []; this.commitsText = null; this.commit = null;
+    this.pulling = false; this.pullAt = 0;
     this.measuredCol = null; this.cursor = null; this.selection = null; this.lineDrag = null; this.composer = null;
     this.fileLoading = false; this.dimStale = false; this.loadSeq = 0; this.pendingRevealRow = null; this.pendingRevealComposer = false;
     this.handle = cx.focus_handle();
@@ -813,11 +818,14 @@ export default class MyDiff extends View {
   async close() {
     this.composer?.input?.release?.();
     this.composer = null;
-    const all = shared(HEADER);
-    if (!this.tab || !all || !(this.tab in all)) return;
-    const rest = { ...all };
-    delete rest[this.tab];
-    setShared(HEADER, rest);
+    if (!this.tab) return;
+    for (const key of [HEADER, PULL]) {
+      const all = shared(key);
+      if (!all || !(this.tab in all)) continue;
+      const rest = { ...all };
+      delete rest[this.tab];
+      setShared(key, rest);
+    }
   }
 
   // Only a copy in the shown tab is laid out: init also runs for copies in hidden tabs, so it cannot tell whose tab is shown.
@@ -947,7 +955,7 @@ export default class MyDiff extends View {
     if (visiting) {
       this.context?.watch?.pending?.cancel();
       this.context = { key: next, on, dirtyAt: 0, unchecked: new Set() }; this.root = null; this.branch = null; this.worktrees = []; this.files = []; this.loaded = false; this.open = null; this.whole = false; this.gapBusy = null; this.collapsed = new Set(); this.collapsedRev++;
-      this.commits = []; this.commitsText = null; this.commit = null;
+      this.commits = []; this.commitsText = null; this.commit = null; this.sectionSplit = null; this.sectionDrag = null;
       this.clearDiffInteraction(); this.diffScroll.reset(); this.loadSeq++; this.fileLoading = false; this.dimStale = false;
       this.setLines([]); this.error = null; this.note = null; this.limited = false;
       // A load left behind in another folder (a slow git, a read that never ends) must not hold this one.
@@ -1015,11 +1023,11 @@ export default class MyDiff extends View {
         }
         const [head, trees] = await Promise.all([git(["symbolic-ref", "--short", "-q", "HEAD"]), git(["worktree", "list", "--porcelain"])]);
         if (!this.current(context)) return;
-        if (this.history && await this.loadCommits(context)) { changed = true; this.openNewest(cx); }
+        if (await this.loadCommits(context)) { changed = true; this.openNewest(cx); }
         const signature = [hasHead, status.stdout, ...results.map((r) => r.stdout), head.stdout, trees.stdout].join("\0\0");
         if (signature === context.signature && !this.error) {
           // Same counts can hide an edit inside a changed line, so the open diff is read again.
-          if (this.open) changed = (await this.load(this.open, context).catch(() => false)) || changed;
+          if (!this.history && this.open) changed = (await this.load(this.open, context).catch(() => false)) || changed;
           return;
         }
         const files = [];
@@ -1097,7 +1105,7 @@ export default class MyDiff extends View {
     if (!context?.top) return false;
     const git = (args) => exec("git", [...READ, ...args], { cwd: context.top, on: context.on });
     const [log, local] = await Promise.all([
-      git(["log", `-${COMMITS_SHOWN}`, "--no-color", "--format=%H%x1f%h%x1f%D%x1f%cr%x1f%an%x1f%s"]),
+      git(["log", `-${COMMITS_SHOWN}`, "--no-color", "--format=%H%x1f%h%x1f%cr%x1f%an%x1f%s"]),
       git(["rev-list", `-${COMMITS_SHOWN}`, "HEAD", "--not", "--remotes"]),
     ]);
     if (!this.current(context)) return false;
@@ -1106,17 +1114,18 @@ export default class MyDiff extends View {
     this.commitsText = `${text}\0${unpushed}`;
     const ahead = new Set(unpushed.split("\n").filter(Boolean));
     this.commits = text.split("\n").filter(Boolean).map((line) => {
-      const [sha, short, refRaw, age, author, ...rest] = line.split("\x1f");
-      const refs = (refRaw ?? "").split(", ").map((s) => s.trim()).filter(Boolean);
-      return { sha, short: short ?? sha.slice(0, 7), refs, age: age ?? "", author: author ?? "", subject: rest.join("\x1f"), unpushed: ahead.has(sha) };
+      const [sha, short, age, author, ...rest] = line.split("\x1f");
+      return { sha, short: short ?? sha.slice(0, 7), age: age ?? "", author: author ?? "", subject: rest.join("\x1f"), unpushed: ahead.has(sha) };
     });
     return true;
   }
 
   openNewest(cx) {
-    if (!this.history) return;
-    if (this.commit && !this.commits.some((c) => c.sha === this.commit.sha)) { this.commit = null; this.note = null; this.setLines([]); }
-    if (!this.commit && this.commits.length) this.openCommit(this.commits[0].sha, cx);
+    if (this.commit && !this.commits.some((c) => c.sha === this.commit.sha)) {
+      this.commit = null;
+      if (this.history) { this.note = null; this.setLines([]); }
+    }
+    if (this.history && !this.commit && this.commits.length) this.openCommit(this.commits[0].sha, cx);
   }
 
   async loadCommitFile(commit, path, context, fresh = false) {
@@ -1147,7 +1156,13 @@ export default class MyDiff extends View {
     if (this.history === history) return;
     this.history = history; this.whole = false; this.gapBusy = null; this.note = null;
     this.clearDiffInteraction(); this.diffScroll.reset(); this.setLines([]);
-    const path = this.openPath(), context = this.context;
+    const context = this.context;
+    if (history && !this.commit && this.commits.length) {
+      this.openCommit(this.commits[0].sha, cx);
+      this.publish();
+      return;
+    }
+    const path = this.openPath();
     const seq = this.startFileLoad(cx);
     cx.spawn(async (cx) => {
       try {
@@ -1162,6 +1177,33 @@ export default class MyDiff extends View {
     });
     this.publish();
     cx.notify();
+  }
+
+  activateSection(history, cx) {
+    if (this.history === history) return;
+    this.sectionSplit = null;
+    this.setView(history, cx);
+  }
+
+  pickCommit(sha, cx) {
+    if (!this.history) {
+      this.sectionSplit = null;
+      if (this.commit?.sha === sha && !this.commit.failed) {
+        this.setView(true, cx);
+        return;
+      }
+      this.history = true;
+      this.whole = false;
+      this.gapBusy = null;
+      this.note = null;
+      this.clearDiffInteraction();
+      this.diffScroll.reset();
+      this.setLines([]);
+      this.openCommit(sha, cx);
+      this.publish();
+      return;
+    }
+    this.openCommit(sha, cx);
   }
 
   openCommit(sha, cx) {
@@ -1356,7 +1398,7 @@ export default class MyDiff extends View {
       mod: "my-diff",
       kind: "dialog",
       width: 440,
-      height: 330,
+      height: 410,
       props: { shortcuts: true },
     });
   }
@@ -1628,8 +1670,7 @@ export default class MyDiff extends View {
     cx.notify();
   }
 
-  toggleDir(row, cx) {
-    const owner = this.treeOwner();
+  toggleDir(owner, row, cx) {
     if (row.open) owner.collapsed.add(row.path);
     else for (const folder of row.chain) owner.collapsed.delete(folder);
     owner.collapsedRev++;
@@ -1651,21 +1692,92 @@ export default class MyDiff extends View {
     cx.spawn(async () => this.publish());
   }
 
-  pickRow(key, cx) {
-    const row = this.treeIndex.get(key);
+  applyPull(cx) {
+    const req = shared(PULL)?.[this.tab];
+    if (!req || req.at === this.pullAt) return;
+    this.pullAt = req.at;
+    const stale = Date.now() - req.at > 5000;
+    const tab = this.tab;
+    cx.timer.after(0, (cx) => {
+      const all = shared(PULL);
+      if (all && tab in all) {
+        const rest = { ...all };
+        delete rest[tab];
+        setShared(PULL, rest);
+      }
+      if (!stale) this.pull(cx);
+    });
+  }
+
+  pull(cx) {
+    if (this.pulling || !this.root) return;
+    const root = this.root, on = this.on, context = this.context;
+    const name = root.split("/").filter(Boolean).pop() || "repository";
+    this.pulling = true;
+    this.publish();
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let r;
+      try {
+        r = await exec("git", ["pull", "--ff-only"], { cwd: root, on, timeout: 60000 });
+      } catch (e) {
+        r = { code: 1, stdout: "", stderr: String(e?.message ?? e) };
+      }
+      const ok = r.code === 0;
+      notify({
+        title: ok ? `Pulled ${name}` : `Pull failed: ${name}`,
+        body: (ok ? r.stdout : r.stderr || r.stdout).trim().slice(-300),
+        level: ok ? "success" : "error",
+      });
+      this.pulling = false;
+      this.publish();
+      if (this.current(context)) {
+        context.catchUp = true;
+        context.dirtyAt = Date.now() + 1;
+        this.refresh(cx, true);
+      }
+      cx.notify();
+    });
+  }
+
+  pickWorkingRow(key, cx) {
+    const row = this.treeFor(this).index.get(key);
     if (!row) return;
-    if (row.dir) this.toggleDir(row, cx);
+    if (row.dir) {
+      this.toggleDir(this, row, cx);
+      if (this.history) this.activateSection(false, cx);
+      return;
+    }
+    if (this.history) {
+      this.open = row.file.path;
+      this.activateSection(false, cx);
+    } else {
+      this.pick(row.file.path, cx);
+    }
+  }
+
+  pickCommitFileRow(key, cx) {
+    if (!this.commit) return;
+    const row = this.treeFor(this.commit).index.get(key);
+    if (!row) return;
+    if (row.dir) this.toggleDir(this.commit, row, cx);
     else this.pick(row.file.path, cx);
   }
 
-  tree() {
-    const owner = this.treeOwner(), files = owner.files ?? NO_FILES;
-    if (this.treeFiles !== files || this.treeRev !== owner.collapsedRev) {
-      this.treeFiles = files; this.treeRev = owner.collapsedRev;
-      this.treeCache = treeRows(files, owner.collapsed);
-      this.treeIndex = new Map(this.treeCache.map(row => [row.key, row]));
+  treeFor(owner) {
+    if (!owner) return { rows: NO_FILES, index: new Map() };
+    const files = owner.files ?? NO_FILES;
+    if (owner.treeFiles !== files || owner.treeRev !== owner.collapsedRev) {
+      owner.treeFiles = files;
+      owner.treeRev = owner.collapsedRev;
+      owner.treeCache = treeRows(files, owner.collapsed);
+      owner.treeIndex = new Map(owner.treeCache.map((row) => [row.key, row]));
     }
-    return this.treeCache;
+    return { rows: owner.treeCache, index: owner.treeIndex };
+  }
+
+  tree() {
+    return this.treeFor(this.treeOwner()).rows;
   }
 
   publish() {
@@ -1676,6 +1788,7 @@ export default class MyDiff extends View {
       add: this.files.reduce((n, f) => n + f.add, 0), del: this.files.reduce((n, f) => n + f.del, 0),
       root: this.root, worktrees: this.worktrees, folded: this.treeOwner().collapsed.size > 0,
       foldable: Boolean((this.history ? this.commit?.files : this.files)?.length),
+      pulling: this.pulling,
     };
     // A machine whose layout is still loading lists no tabs: keep its entries.
     const live = machines().every((m) => m.layout === "ready") ? new Set(spaces().flatMap((s) => s.tabs.map((t) => t.id))) : null;
@@ -1697,6 +1810,50 @@ export default class MyDiff extends View {
   clampTree(width) {
     const max = this.viewPx / zoom() * TREE_MAX_SHARE;
     return Math.round(Math.max(TREE_MIN, Math.min(width, max || width)));
+  }
+
+  sectionAvail() {
+    if (!(this.viewH > 0)) return 600;
+    return Math.max(0, Math.floor(this.viewH / zoom() - SECTION_PAD * 2 - SECTION_GAP));
+  }
+
+  clampFilesH(height) {
+    const avail = this.sectionAvail();
+    const minH = Math.min(SECTION_MIN_H, Math.floor(avail / 2));
+    return Math.max(minH, Math.min(avail - minH, Math.round(height)));
+  }
+
+  filesSectionHeight() {
+    const avail = this.sectionAvail();
+    if (this.sectionSplit !== null) return this.clampFilesH(this.sectionSplit);
+    const share = this.history ? 1 / (SECTION_WEIGHT + 1) : SECTION_WEIGHT / (SECTION_WEIGHT + 1);
+    return this.clampFilesH(avail * share);
+  }
+
+  startSectionDrag(e, filesH, cx) {
+    if (e.click_count >= 2) {
+      this.sectionDrag = null;
+      this.sectionSplit = null;
+      cx.notify();
+      return;
+    }
+    this.sectionDrag = { y: e.position.y / zoom(), height: filesH };
+    cx.notify();
+  }
+
+  moveSectionDrag(e, cx) {
+    if (!this.sectionDrag) return;
+    if (e.pressed_button !== "left") return this.endSectionDrag(cx);
+    const next = this.clampFilesH(this.sectionDrag.height + e.position.y / zoom() - this.sectionDrag.y);
+    if (next === this.sectionSplit) return;
+    this.sectionSplit = next;
+    cx.notify();
+  }
+
+  endSectionDrag(cx) {
+    if (!this.sectionDrag) return;
+    this.sectionDrag = null;
+    cx.notify();
   }
 
   saveWidth(width) {
@@ -2011,7 +2168,10 @@ export default class MyDiff extends View {
     }
     const m = e.modifiers ?? {};
     if (m.control || m.alt || m.platform) return;
-    if (e.key === "s") this.setMode(this.activeSide ? "unified" : "split", cx);
+    if (e.key === "1") this.activateSection(false, cx);
+    else if (e.key === "2") this.activateSection(true, cx);
+    else if (e.key === "p") this.pull(cx);
+    else if (e.key === "s") this.setMode(this.activeSide ? "unified" : "split", cx);
     else if (e.key === "w") this.toggleWhole(cx);
     else if (e.key === "v" && !this.history) this.toggleViewed(cx);
     else if (e.key === "escape") {
@@ -2037,12 +2197,15 @@ export default class MyDiff extends View {
       .child(label);
   }
 
-  treeRow(row, t) {
-    const dir = row.dir, f = row.file, selected = !dir && this.openPath() === f.path, viewed = !dir && !this.history && this.isViewed(f);
+  treeRow(row, t, scope, selectedPath, active) {
+    const dir = row.dir, f = row.file, isCommit = scope === "cm";
+    const selected = !dir && selectedPath === f.path, viewed = !dir && !isCommit && this.isViewed(f);
     const color = dir ? t.foreground : viewed ? t.dim : t[STATUS_COLORS[f.status]] ?? t.dim;
     const guides = Array.from({ length: row.depth }, (_, i) => div().absolute().top(0).bottom(0).left(16 + i * 16).w(1).bg(t.border));
-    return div().id(row.key).relative().h(26).w_full().flex_none().cursor_pointer()
-      .when(selected, (e) => e.bg(t.selected)).when(!selected, (e) => e.hover((s) => s.bg(t.hover)))
+    return div().id(`${scope}:${row.key}`).relative().h(26).w_full().flex_none().cursor_pointer()
+      .when(selected && active, (e) => e.bg(t.selected))
+      .when(selected && !active, (e) => e.bg(t.hover))
+      .when(!selected, (e) => e.hover((s) => s.bg(t.hover)))
       .child(h_flex().size_full().pl(8 + row.depth * 16).pr(6).items_center()
         .child(svg(dir ? (row.open ? "assets/folder-open.svg" : "assets/folder.svg") : "assets/file.svg").size(16).flex_none().mr(6).text_color(viewed ? t.dim : t.muted))
         .child(div().flex_1().min_w(0).truncate().text_color(color).when(!dir && f.status === "D", (e) => e.line_through()).child(dir ? row.label : row.name))
@@ -2051,14 +2214,15 @@ export default class MyDiff extends View {
         .when(!dir && (f.add > 0 || f.del > 0), (e) => e.child(h_flex().flex_none().ml(8).gap(6).text_size(12)
           .child(div().text_color(t.ansi2).child(`+ ${f.add}`)).child(div().text_color(t.ansi1).child(`- ${f.del}`)))))
       .children(guides)
-      .when(selected, (e) => e.child(div().absolute().inset_0().border_1().border_color(t.input)));
+      .when(selected && active, (e) => e.child(div().absolute().inset_0().border_1().border_color(t.input)));
   }
 
-  commitRow(commit, t) {
+  commitRow(commit, t, active) {
     const selected = this.commit?.sha === commit.sha;
-    const refs = commit.refs ?? [];
     return div().id(`commit:${commit.sha}`).relative().h(COMMIT_ROW).w_full().flex_none().cursor_pointer()
-      .when(selected, (e) => e.bg(t.selected)).when(!selected, (e) => e.hover((s) => s.bg(t.hover)))
+      .when(selected && active, (e) => e.bg(t.selected))
+      .when(selected && !active, (e) => e.bg(t.hover))
+      .when(!selected, (e) => e.hover((s) => s.bg(t.hover)))
       .child(v_flex().size_full().px(12).justify_center().gap(2)
         .child(h_flex().gap(6).items_center()
           .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(t.foreground).child(commit.subject))
@@ -2067,10 +2231,9 @@ export default class MyDiff extends View {
             .child(svg("assets/arrow-up.svg").size(12).text_color(t.muted)))))
         .child(h_flex().gap(6).items_center().overflow_hidden().text_size(11).text_color(t.dim)
           .child(div().flex_none().text_color(t.muted).child(commit.short ?? commit.sha.slice(0, 7)))
-          .children(refs.slice(0, 2).map((ref) => div().flex_none().max_w(110).truncate().px(4).rounded(3).border_1().border_color(t.border).bg(t.surface).text_size(10).text_color(t.accent).child(ref)))
           .when(Boolean(commit.age), (e) => e.child(div().flex_none().child(commit.age)))
           .when(Boolean(commit.author), (e) => e.child(div().flex_1().min_w(0).truncate().child(commit.author)))))
-      .when(selected, (e) => e.child(div().absolute().inset_0().border_1().border_color(t.input)));
+      .when(selected && active, (e) => e.child(div().absolute().inset_0().border_1().border_color(t.input)));
   }
 
   historyEmpty() {
@@ -2085,6 +2248,7 @@ export default class MyDiff extends View {
     if (this.overlayView) return this.overlayView.render(cx);
     this.refreshIfDue(cx);
     this.applyFold(cx);
+    this.applyPull(cx);
     const notesAll = shared(NOTES_SHARED) ?? {};
     const notesJson = JSON.stringify(notesAll);
     if (notesJson !== this.lastNotesJson) {
@@ -2171,23 +2335,58 @@ export default class MyDiff extends View {
       .child(div().absolute().inset_0().py(4).child(v_virtual_list(id, items.length, height, (i) => keyOf(items[i]),
         (range) => items.slice(range.start, range.end).map(row)).on_item_click(click).size_full()))
       .child(Scrollbar.vertical(id).absolute().inset_0());
-    const tree = history && !commit ? NO_FILES : this.tree();
-    const switcher = h_flex().h(34).flex_none().px(8).items_center().border_b(1).border_color(t.border)
-      .child(h_flex().flex_none().rounded(6).gap(1).p(2).bg(t.surface)
-        .child(this.barButton(t, "md-changes", "Changes", !history, (cx) => this.setView(false, cx), "Show uncommitted changes"))
-        .child(this.barButton(t, "md-history", "History", history, (cx) => this.setView(true, cx), "Show commits")));
-    const fileList = (id) => listBox(id, tree, (row) => row.key, (row) => this.treeRow(row, t), (key, cx) => this.pickRow(key, cx));
+    const workingTree = this.treeFor(this).rows;
+    const commitTree = commit ? this.treeFor(commit).rows : NO_FILES;
     const count = commit?.files?.length;
     const filesPane = history && v_flex().w(FILES_WIDTH).flex_none().min_h(0).border_r(1).border_color(t.border)
       .child(h_flex().h(34).flex_none().px(12).items_center().border_b(1).border_color(t.border).text_size(12).text_color(t.muted)
         .child(div().truncate().child(count === undefined ? "" : `${count} file${count === 1 ? "" : "s"}`)))
-      .child(fileList("my-diff-commit-files"));
-    const treePane = v_flex().w(treeWidth).flex_none().min_h(0)
-      .child(switcher)
-      .child(history
-        ? listBox("my-diff-commits", this.commits, (c) => c.sha, (c) => this.commitRow(c, t), (key, cx) => this.openCommit(key, cx), COMMIT_ROW)
-        : fileList("my-diff-files"))
-      .when(!history && this.limited, (e) => e.child(div().px(12).py(4).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files")));
+      .child(listBox("my-diff-commit-files", commitTree, (row) => row.key, (row) => this.treeRow(row, t, "cm", commit?.open ?? null, true), (key, cx) => this.pickCommitFileRow(key, cx)));
+    const workingFiles = workingTree.filter((r) => !r.dir);
+    const filePos = this.open ? workingFiles.findIndex((r) => r.file.path === this.open) + 1 : 0;
+    const filesCount = this.files.length ? (filePos > 0 ? `${filePos} of ${this.files.length}` : String(this.files.length)) : (this.loaded ? "0" : "");
+    const commitPos = this.commit ? this.commits.findIndex((c) => c.sha === this.commit.sha) + 1 : 0;
+    const commitsCount = this.commits.length ? (commitPos > 0 ? `${commitPos} of ${this.commits.length}` : String(this.commits.length)) : (this.commitsText === null ? "" : "0");
+    const filesEmpty = this.error || (!this.files.length ? (this.loading ? LOADING : this.root ? "No uncommitted changes" : "No folder") : "");
+    const commitsEmpty = !this.root ? (this.loading ? LOADING : "No folder") : !this.commits.length ? (this.commitsText === null ? "Loading commits…" : "No commits") : "";
+    const emptyBody = (id, label, onActivate) => div().id(id).flex_1().min_h(0).flex().items_center().justify_center().px(12).text_size(12).text_color(t.dim).cursor_pointer()
+      .on_click((_e, cx) => { this.handle.focus(); onActivate(cx); })
+      .child(label);
+    const sectionCard = (id, num, title, countLabel, active, onActivate, body, footer = null) => v_flex()
+      .id(id).w_full().min_h(0).rounded(10).border_1().border_color(active ? t.accent : t.border).bg(t.background).overflow_hidden()
+      .child(h_flex().id(`${id}-head`).h(30).flex_none().px(10).gap(6).items_center().border_b(1).border_color(t.border).cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { this.handle.focus(); onActivate(cx); })
+        .child(div().flex_none().text_size(11).font_medium().text_color(active ? t.accent : t.dim).child(`[${num}]`))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).when(active, (e) => e.font_semibold()).when(!active, (e) => e.font_medium()).text_color(active ? t.foreground : t.muted).child(title))
+        .when(Boolean(countLabel), (e) => e.child(div().flex_none().text_size(11).text_color(t.dim).child(countLabel))))
+      .child(body)
+      .when(Boolean(footer), (e) => e.child(footer));
+    const filesH = this.filesSectionHeight();
+    const filesCard = sectionCard(
+      "my-diff-sec-files", 1, "Files", filesCount, !history,
+      (cx) => this.activateSection(false, cx),
+      workingTree.length
+        ? listBox("my-diff-files", workingTree, (row) => row.key, (row) => this.treeRow(row, t, "wt", this.open, !history), (key, cx) => this.pickWorkingRow(key, cx))
+        : emptyBody("my-diff-files-empty", filesEmpty || "No uncommitted changes", (cx) => this.activateSection(false, cx)),
+      this.limited ? div().px(10).py(4).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files") : null,
+    ).h(filesH).flex_none();
+    const commitsCard = sectionCard(
+      "my-diff-sec-commits", 2, "Commits", commitsCount, history,
+      (cx) => this.activateSection(true, cx),
+      this.commits.length
+        ? listBox("my-diff-commits", this.commits, (c) => c.sha, (c) => this.commitRow(c, t, history), (key, cx) => this.pickCommit(key, cx), COMMIT_ROW)
+        : emptyBody("my-diff-commits-empty", commitsEmpty || "No commits", (cx) => this.activateSection(true, cx)),
+    ).flex_1();
+    const gripHot = Boolean(this.sectionDrag) || this.hoverGrip;
+    const sectionGrip = div().id("my-diff-section-resize").h(SECTION_GAP).flex_none().flex().items_center().justify_center().cursor_row_resize()
+      .on_hover((hovered, cx) => { this.hoverGrip = hovered; cx.notify(); })
+      .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.startSectionDrag(e, filesH, cx); })
+      .child(div().w(GRIP_W).h(2).rounded(1).bg(gripHot ? t.accent : t.border));
+    const treePane = v_flex().w(treeWidth).flex_none().min_h(0).py(SECTION_PAD).pl(SECTION_PAD).pr(4)
+      .child(filesCard)
+      .child(sectionGrip)
+      .child(commitsCard);
     const hot = Boolean(this.drag) || this.hoverDivider;
     const divider = div().id("my-diff-divider").relative().w(DIVIDER_HIT).flex_none().cursor_col_resize()
       .on_hover((hovered, cx) => { this.hoverDivider = hovered; cx.notify(); })
@@ -2198,16 +2397,18 @@ export default class MyDiff extends View {
       .on_key_down((e, cx) => this.onKey(e, cx))
       .on_mouse_down("left", () => this.handle.focus())
       .on_size_change((size, cx) => {
-        if (size.width !== this.viewPx) { this.viewPx = size.width; cx.notify(); }
+        if (size.width !== this.viewPx || size.height !== this.viewH) { this.viewPx = size.width; this.viewH = size.height; cx.notify(); }
         this.bind(size, cx);
       })
       .on_window_mouse_move((e, cx) => {
         this.moveDrag(e, cx);
+        this.moveSectionDrag(e, cx);
         if (this.diffScroll.moveThumb(e, !this.activeSide)) cx.notify();
         if (this.lineDrag && e.pressed_button !== "left") this.finishLineDrag(cx);
       })
       .on_window_mouse_up("left", (_e, cx) => {
         this.endDrag(cx);
+        this.endSectionDrag(cx);
         this.diffScroll.endThumb();
         this.finishLineDrag(cx);
       })
