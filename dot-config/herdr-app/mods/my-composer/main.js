@@ -26,6 +26,8 @@ const SKILL_DIRS = {
   antigravity: { user: [".gemini/config/skills"], project: [".agents/skills"] },
 };
 const SKILL_TTL = 10 * 60 * 1000;
+const SKILL_RETRY = 30 * 1000;
+const PASTE_KEEP_DAYS = 7;
 const SKILL_ROWS = 6;
 const SKILL_CONTEXTS = ["Input", "TextArea", "Textarea", "Editor", "MultiLineInput"];
 const SKILL_KEYS = [
@@ -222,7 +224,6 @@ function buildLaunchRequest({ target, task, agent, model, effort, models, spaceL
   if (!space && !folder) throw new Error("No project selected.");
   const kind = family(agent);
   const argv = configuredArgv(agent, model, effort, models);
-  const title = text.replace(/\s+/g, " ").slice(0, 48);
   // agy rejects positional prompts and requires -i for an interactive initial prompt.
   const payload = kind === "antigravity"
     ? { argv: [...argv, "-i", text] }
@@ -230,7 +231,7 @@ function buildLaunchRequest({ target, task, agent, model, effort, models, spaceL
   if (space) {
     return {
       name: "tab.new",
-      args: { space: space.id, ...(folder ? { folder } : {}), name: title, ...payload },
+      args: { space: space.id, ...(folder ? { folder } : {}), ...payload },
     };
   }
   return {
@@ -239,7 +240,6 @@ function buildLaunchRequest({ target, task, agent, model, effort, models, spaceL
       folder,
       machine: target.machine ?? "",
       name: target.name || folderLabel(folder),
-      tab: title,
       ...payload,
     },
   };
@@ -478,9 +478,9 @@ export default class Composer extends View {
     const folder = this.target?.folder ?? null;
     this.skills.set(key, { at: entry?.at ?? 0, list: entry?.list ?? [], loading: true });
     cx.spawn(async (cx) => {
-      let list = entry?.list ?? [];
-      try { list = await listSkills(kind, folder, machine); } catch {}
-      this.skills.set(key, { at: Date.now(), list, loading: false });
+      let list = entry?.list ?? [], at = Date.now();
+      try { list = await listSkills(kind, folder, machine); } catch { at -= SKILL_TTL - SKILL_RETRY; }
+      this.skills.set(key, { at, list, loading: false });
       cx.notify();
     });
   }
@@ -553,6 +553,7 @@ export default class Composer extends View {
     cx.spawn(async (cx) => {
       try {
         await exec("mkdir", ["-p", dir]);
+        await exec("find", [dir, "-name", "paste-*.png", "-mtime", `+${PASTE_KEEP_DAYS}`, "-delete"]);
         const r = await exec("osascript", [
           "-e", `set f to open for access POSIX file "${file}" with write permission`,
           "-e", "try",
@@ -802,7 +803,7 @@ export default class Composer extends View {
 
     const skills = this.menu ? { rows: [], loading: false } : this.skillState();
     const trigger = SKILL_TRIGGER[this.currentKind()];
-    const skillOpen = skills.rows.length > 0;
+    const skillOpen = skills.rows.length > 0 || skills.loading;
 
     const card = v_flex().w_full().h(CARD_H).rounded(14).border_1()
       .border_color(this.inputFocused ? t.accent : t.border).bg(t.chrome)
