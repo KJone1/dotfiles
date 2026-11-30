@@ -1057,7 +1057,7 @@ export default class Spaces extends View {
   }
 
   closeTab(tab, t) {
-    return this.iconButton(`close-${tab.id}`, "Close tab", "x", () => run("tab.close", { id: tab.id }), t);
+    return this.iconButton(`close-${tab.id}`, "Close tab", "x", () => run("tab.close", { id: tab.id, confirmed: true }), t);
   }
 
   paneRow(w, tab, r, x, here, t, main, n, diff) {

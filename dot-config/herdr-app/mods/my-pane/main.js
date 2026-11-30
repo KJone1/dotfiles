@@ -181,7 +181,7 @@ export default class Pane extends View {
         .on_click((_e, cx) => {
           cx.stop_propagation();
           if (this.tabOf(p)?.panes > 1) run("pane.close", { pane: p.pane });
-          else run("tab.close", { id: p.tab });
+          else run("tab.close", { id: p.tab, confirmed: true });
         })
         .child(svg("assets/x.svg").size(14)));
   }
