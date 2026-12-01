@@ -3,7 +3,7 @@ import { v_flex, h_flex, Scrollbar, Textarea, TextareaState, v_virtual_list } fr
 import { spaces, machines, exec, hc, agents, notify, readTextFile, watchFolder, theme, settings, window, shared, setShared, props, openOverlay, closeOverlay, nextCommand, checking } from "herdr";
 
 const HEADER = "my-diff.header", ROOT = "my-diff.root", LAYOUT = "my-diff.layout", FOLD = "my-diff.fold", PULL = "my-diff.pull", DETACHED = "detached HEAD", LOADING = "Loading changes…", NOT_A_REPO = "Not a git repository";
-const TREE_WIDTH = 340, TREE_MIN = 160, TREE_MAX_SHARE = 0.6, DIVIDER_HIT = 7, SPLIT_MIN_WIDTH = 760, MODE_KEY = "my-diff.mode", VIEWED_KEY = "my-diff.viewed", VIEWED_MOST = 800, NOTES_KEY = "my-diff.notes", NOTES_SHARED = "my-diff.notes";
+const TREE_WIDTH = 340, TREE_MIN = 160, TREE_MAX_SHARE = 0.6, DIVIDER_HIT = 7, SPLIT_MIN_WIDTH = 760, MODE_KEY = "my-diff.mode", VIEWED_KEY = "my-diff.viewed", VIEWED_MOST = 800, NOTES_KEY = "my-diff.notes", NOTES_SHARED = "my-diff.notes", OUTDATED_SHARED = "my-diff.outdated";
 const SECTION_WEIGHT = 6, SECTION_MIN_H = 84, SECTION_GAP = 8, SECTION_PAD = 8, GRIP_W = 28;
 const CONTEXT = 3, WHOLE = 100000, GAP_LINES = 80, EXPANDED_LINES = 640, COMMITS_SHOWN = 50, COMMIT_ROW = 48, FILES_WIDTH = 260, NO_FILES = [];
 const COMPOSER_H = 94, NOTE_LINE_H = 18, NOTE_CHROME_H = 48, DIM_DELAY_MS = 150, SCROLLBAR_W = 6;
@@ -184,13 +184,14 @@ function relocateAnchor(anchor, candidates) {
   return match;
 }
 
-function formatReviewNotes(notes) {
+function formatReviewNotes(notes, outdated = null) {
   return ["Review notes:", ...notes.map((note, idx) => {
     const a = note.anchor, start = a.line, end = noteEndLine(a), kind = noteKindLabel(a);
     const loc = start === end ? `${note.path}:${start}` : `${note.path}:${start}-${end}`;
+    const tag = outdated?.has(note.id) ? " [Outdated]" : "";
     const lines = noteLinesList(a);
     const snippet = lines.length > 1 ? `Lines:\n${lines.join("\n")}` : `Line: ${lines[0] ?? ""}`;
-    return `${idx + 1}. ${loc} (${kind})\n${snippet}\nNote: ${note.body}`;
+    return `${idx + 1}. ${loc} (${kind})${tag}\n${snippet}\nNote: ${note.body}`;
   })].join("\n\n");
 }
 
@@ -429,11 +430,46 @@ function dialogClose(id, t, onClose) {
     .child(svg("assets/x.svg").size(14).text_color(t.muted));
 }
 
+function outdatedBadge(t) {
+  return div().flex_none().px(5).py(1).rounded(4).bg(tint(t.ansi3, "26")).text_size(10.5).font_medium().text_color(t.ansi3).child("Outdated");
+}
+
+function repoOutdated(repoKey) {
+  return new Set((shared(OUTDATED_SHARED) ?? {})[repoKey] ?? []);
+}
+
+function persistOutdated(repoKey, ids) {
+  const all = shared(OUTDATED_SHARED) ?? {};
+  const nextList = [...ids].sort();
+  const prevList = all[repoKey] ?? [];
+  if (prevList.length === nextList.length && prevList.every((id, i) => id === nextList[i])) return false;
+  setShared(OUTDATED_SHARED, { ...all, [repoKey]: nextList });
+  return true;
+}
+
+async function readAnchorsForFile(file, root, on, hasHead) {
+  if (file.fresh || (!hasHead && file.status === "A")) {
+    const text = await readTextFile(`${root}/${file.path}`, { on }).catch(() => null);
+    if (text === null || text.includes("\0")) return new Map();
+    return diffAnchors(addedDiff(text));
+  }
+  const r = await exec("git", [...READ, "diff", `--unified=${CONTEXT}`, ...(hasHead ? ["HEAD"] : []), "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--", file.path], { cwd: root, on });
+  if (r.code !== 0) return null;
+  const parsed = parseDiff(r.stdout);
+  if (parsed.conflict || parsed.binary || !parsed.hunks.length) return new Map();
+  return diffAnchors(parsed);
+}
+
 function persistNotes(repoKey, list) {
   const all = shared(NOTES_SHARED) ?? {};
   const next = { ...all, [repoKey]: list };
   setShared(NOTES_SHARED, next);
   try { localStorage.setItem(NOTES_KEY, JSON.stringify(next)); } catch {}
+  const live = new Set(list.map((n) => n.id));
+  const prevOutdated = (shared(OUTDATED_SHARED) ?? {})[repoKey];
+  if (prevOutdated?.some((id) => !live.has(id))) {
+    persistOutdated(repoKey, prevOutdated.filter((id) => live.has(id)));
+  }
 }
 
 class DiffScroller {
@@ -628,7 +664,7 @@ class ReviewNotes {
   }
 
   render() {
-    const t = theme(), i = this.info, notes = this.notes();
+    const t = theme(), i = this.info, notes = this.notes(), outdated = repoOutdated(i.repoKey);
     const repo = i.root ? i.root.split("/").filter(Boolean).pop() : "";
     return v_flex().id("my-diff-notes").track_focus(this.handle).w_full().h_full().min_h(0).p(16).gap(10)
       .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(this.id); cx.stop_propagation(); } })
@@ -639,11 +675,14 @@ class ReviewNotes {
       .child(div().flex_1().min_h(0).relative().child(v_flex().id("my-diff-note-list").absolute().inset_0().overflow_y_scroll().gap(8)
         .when(!notes.length, (e) => e.child(div().text_color(t.dim).child("Drag across diff lines or click the gutter pen icon to add a note.")))
         .children(notes.map((n) => {
+          const stale = outdated.has(n.id);
           const lines = noteLinesList(n.anchor);
           const preview = lines.length > 1 ? `${lines[0] || "(empty line)"} (+${lines.length - 1} more)` : (lines[0] || "(empty line)");
           return v_flex().flex_none().p(8).gap(4).rounded(6).bg(t.surface)
+            .when(stale, (e) => e.border_1().border_color(tint(t.ansi3, "66")))
             .child(h_flex().items_center().gap(6)
               .child(div().flex_1().min_w(0).truncate().text_size(12).child(`${n.path} · ${noteRangeLabel(n.anchor)}`))
+              .when(stale, (e) => e.child(outdatedBadge(t)))
               .child(dialogButton("remove-" + n.id, "Remove", t, (_e, cx) => this.drop(n.id, cx))))
             .child(div().text_size(11.5).text_color(t.dim).truncate().child(preview))
             .child(div().text_size(12.5).child(n.body));
@@ -651,7 +690,7 @@ class ReviewNotes {
       ).child(Scrollbar.vertical("my-diff-note-list").absolute().inset_0()))
       .child(h_flex().justify_end().gap(8)
         .child(dialogButton("notes-copy", this.copied ? "Copied" : "Copy notes", t, (_e, cx) => {
-          cx.write_to_clipboard(formatReviewNotes(notes));
+          cx.write_to_clipboard(formatReviewNotes(notes, repoOutdated(i.repoKey)));
           this.copied = true; cx.notify();
         }, notes.length > 0, false))
         .child(dialogButton("notes-send", "Send to agent", t, () => this.openSend(), notes.length > 0, true)));
@@ -687,7 +726,7 @@ class SendNotes {
     this.error = null;
     cx.notify();
     const sentIds = new Set(notes.map((n) => n.id));
-    const text = formatReviewNotes(notes);
+    const text = formatReviewNotes(notes, repoOutdated(this.info.repoKey));
     const label = agent.program?.name ?? agent.app ?? agent.address;
     cx.spawn(async (cx) => {
       try {
@@ -793,7 +832,7 @@ export default class MyDiff extends View {
     this.history = false; this.commits = []; this.commitsText = null; this.commit = null;
     this.pulling = false; this.pullAt = 0;
     this.measuredCol = null; this.cursor = null; this.selection = null; this.lineDrag = null; this.composer = null;
-    this.fileLoading = false; this.dimStale = false; this.loadSeq = 0; this.pendingRevealRow = null; this.pendingRevealComposer = false;
+    this.fileLoading = false; this.dimStale = false; this.loadSeq = 0; this.outdatedSeq = 0; this.pendingRevealRow = null; this.pendingRevealComposer = false;
     this.handle = cx.focus_handle();
     this.diffScroll = new DiffScroller("my-diff-rows");
     const savedMode = localStorage.getItem(MODE_KEY);
@@ -956,7 +995,7 @@ export default class MyDiff extends View {
       this.context?.watch?.pending?.cancel();
       this.context = { key: next, on, dirtyAt: 0, unchecked: new Set() }; this.root = null; this.branch = null; this.worktrees = []; this.files = []; this.loaded = false; this.open = null; this.whole = false; this.gapBusy = null; this.collapsed = new Set(); this.collapsedRev++;
       this.commits = []; this.commitsText = null; this.commit = null; this.sectionSplit = null; this.sectionDrag = null;
-      this.clearDiffInteraction(); this.diffScroll.reset(); this.loadSeq++; this.fileLoading = false; this.dimStale = false;
+      this.clearDiffInteraction(); this.diffScroll.reset(); this.loadSeq++; this.outdatedSeq++; this.fileLoading = false; this.dimStale = false;
       this.setLines([]); this.error = null; this.note = null; this.limited = false;
       // A load left behind in another folder (a slow git, a read that never ends) must not hold this one.
       this.loading = false;
@@ -1050,6 +1089,7 @@ export default class MyDiff extends View {
           try { await this.load(this.open, context); }
           catch { if (this.current(context) && !this.history) this.setLines(["Cannot preview this diff (too large or unreadable)"]); }
         }
+        if (this.current(context)) this.reconcileOutdated(cx);
       } catch (e) {
         if (this.current(context)) { changed = this.error !== String(e); this.error = String(e); }
       } finally {
@@ -1281,7 +1321,7 @@ export default class MyDiff extends View {
   }
 
   setParsed(parsed, rawKey, file, sum) {
-    if (parsed.note) { this.setLines([parsed.note]); this.linesText = rawKey; return; }
+    if (parsed.note) { this.setLines([parsed.note]); this.linesText = rawKey; this.syncOpenOutdated(); return; }
     this.linesText = rawKey;
     const doc = {
       parsed,
@@ -1298,6 +1338,7 @@ export default class MyDiff extends View {
     };
     this.buildDocRows(doc);
     this.doc = doc;
+    this.syncOpenOutdated();
   }
 
   expandGap(doc, row, cx) {
@@ -1305,6 +1346,7 @@ export default class MyDiff extends View {
     this.note = null;
     const finish = () => {
       this.buildDocRows(doc);
+      this.syncOpenOutdated();
       const rows = this.activeSide ? doc.split : doc.unified;
       const index = rows.findIndex((item) => item.kind === "gap" && item.hunk === row.hunk);
       if (index >= 0) this.pendingRevealRow = index;
@@ -1375,8 +1417,65 @@ export default class MyDiff extends View {
     this.lastNotesJson = JSON.stringify(shared(NOTES_SHARED) ?? {});
   }
 
-  openNotes() {
+  syncOpenOutdated() {
+    if (this.history || !this.root || !this.open || !this.doc) return;
+    const notes = this.repoNotes();
+    if (!notes.length) { persistOutdated(this.repoKey(), []); return; }
+    const anchors = this.doc.anchors ?? new Map();
+    const next = repoOutdated(this.repoKey());
+    for (const n of notes) {
+      if (n.path !== this.open) continue;
+      if (relocateAnchor(n.anchor, anchors)) next.delete(n.id);
+      else next.add(n.id);
+    }
+    persistOutdated(this.repoKey(), next);
+  }
+
+  reconcileOutdated(cx) {
+    if (!this.root || !this.loaded) return;
+    const context = this.context, repoKey = this.repoKey(), root = this.root, on = this.on, hasHead = this.hasHead;
+    const notes = this.repoNotes();
+    if (!notes.length) { persistOutdated(repoKey, []); return; }
+    const seq = ++this.outdatedSeq;
+    const byPath = new Map();
+    for (const n of notes) {
+      if (!byPath.has(n.path)) byPath.set(n.path, []);
+      byPath.get(n.path).push(n);
+    }
+    const filesByPath = new Map(this.files.map((f) => [f.path, f]));
+    const openPath = !this.history ? this.open : null;
+    const openAnchors = !this.history && !this.fileLoading && this.doc ? (this.doc.anchors ?? new Map()) : null;
+    cx.spawn(async (cx) => {
+      const next = new Set();
+      const prev = repoOutdated(repoKey);
+      for (const [path, list] of byPath) {
+        if (!this.current(context) || this.outdatedSeq !== seq) return;
+        const file = filesByPath.get(path);
+        if (!file) {
+          for (const n of list) next.add(n.id);
+          continue;
+        }
+        const anchors = path === openPath && openAnchors
+          ? openAnchors
+          : await readAnchorsForFile(file, root, on, hasHead);
+        if (!this.current(context) || this.outdatedSeq !== seq) return;
+        if (!anchors) {
+          for (const n of list) if (prev.has(n.id)) next.add(n.id);
+          continue;
+        }
+        for (const n of list) {
+          if (!relocateAnchor(n.anchor, anchors)) next.add(n.id);
+        }
+      }
+      if (!this.current(context) || this.outdatedSeq !== seq) return;
+      if (persistOutdated(repoKey, next)) cx.notify();
+    });
+  }
+
+  openNotes(cx) {
     if (!this.root) return;
+    this.syncOpenOutdated();
+    this.reconcileOutdated(cx);
     openOverlay({
       mod: "my-diff",
       kind: "dialog",
@@ -1443,6 +1542,7 @@ export default class MyDiff extends View {
       };
       this.setRepoNotes([...list, note]);
     }
+    this.syncOpenOutdated();
     this.closeComposer(cx);
   }
 
@@ -1530,7 +1630,7 @@ export default class MyDiff extends View {
     const existing = this.repoNotes().find((n) => {
       if (n.path !== this.open) return false;
       const m = relocateAnchor(n.anchor, this.doc.anchors);
-      return m ? (m.side === sideTag && m.start === lineNum && m.end === lineNum) : (n.anchor.side === sideTag && n.anchor.line === lineNum && noteEndLine(n.anchor) === lineNum);
+      return Boolean(m && m.side === sideTag && m.start === lineNum && m.end === lineNum);
     });
     if (existing) {
       this.selection = { startRow: rowIndex, endRow: rowIndex, side: sideTag };
@@ -2061,7 +2161,7 @@ export default class MyDiff extends View {
   }
 
   inlineNoteCard(item, v) {
-    const { note, range, height } = item, t = v.t;
+    const { note, range, outdated, height } = item, t = v.t;
     const miniBtn = (id, label, onClick) => div().id(id).flex_none().px(6).py(1).rounded(4).text_size(11).cursor_pointer()
       .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -2069,9 +2169,10 @@ export default class MyDiff extends View {
       .child(label);
     return div().id(`card-${note.id}`).w_full().h(height).flex_none().px(16).py(4).font_family(".SystemUIFont")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .child(v_flex().size_full().rounded(8).border_1().border_color(t.accent).bg(t.raised).px(10).py(6).gap(4)
+      .child(v_flex().size_full().rounded(8).border_1().border_color(outdated ? t.ansi3 : t.accent).bg(t.raised).px(10).py(6).gap(4)
         .child(h_flex().h(20).flex_none().items_center().gap(6)
-          .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(t.accent).child(`Note · ${noteRangeLabel(note.anchor, range)}`))
+          .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(outdated ? t.muted : t.accent).child(`Note · ${noteRangeLabel(note.anchor, range)}`))
+          .when(Boolean(outdated), (e) => e.child(outdatedBadge(t)))
           .child(miniBtn(`card-edit-${note.id}`, "Edit", (cx) => this.openInlineComposer(note.anchor, note, cx)))
           .child(miniBtn(`card-del-${note.id}`, "Remove", (cx) => this.deleteNote(note.id, cx))))
         .child(v_flex().flex_1().min_h(0).overflow_hidden().children(String(note.body ?? "").split("\n").map((line) =>
@@ -2081,13 +2182,15 @@ export default class MyDiff extends View {
   inlineComposer(v) {
     const c = this.composer, t = v.t;
     if (!c) return div().h(COMPOSER_H).flex_none();
+    const outdated = Boolean(c.editId && repoOutdated(this.repoKey()).has(c.editId));
     return div().id("my-diff-inline-composer").w_full().h(COMPOSER_H).flex_none().px(16).py(4).font_family(".SystemUIFont")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_key_down((e, cx) => { if (e.key === "escape") { this.closeComposer(cx); cx.stop_propagation(); } })
-      .child(v_flex().size_full().rounded(8).border_1().border_color(t.accent).bg(t.popover).px(10).py(6).gap(4)
+      .child(v_flex().size_full().rounded(8).border_1().border_color(outdated ? t.ansi3 : t.accent).bg(t.popover).px(10).py(6).gap(4)
         .child(h_flex().h(20).flex_none().items_center().gap(6)
-          .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(t.accent)
+          .child(div().flex_1().min_w(0).truncate().text_size(11).font_medium().text_color(outdated ? t.muted : t.accent)
             .child(`${c.editId ? "Edit note" : "New note"} · ${noteRangeLabel(c.anchor)}`))
+          .when(outdated, (e) => e.child(outdatedBadge(t)))
           .when(Boolean(c.editId), (e) => e.child(div().id("inline-remove").flex_none().px(6).py(1).rounded(4).text_size(11).cursor_pointer()
             .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -2099,6 +2202,30 @@ export default class MyDiff extends View {
             .on_click((_e, cx) => { cx.stop_propagation(); this.closeComposer(cx); })
             .child(svg("assets/x.svg").size(12).text_color(t.muted))))
         .child(Textarea.new(c.input).flex_1().min_h(36).px(8).py(5).border_1().border_color(t.input).rounded(6).bg(t.background).text_size(12)));
+  }
+
+  rowLineNumber(row, side, targetSide) {
+    if (!row || row.kind === "gap" || row.kind === "hunk" || row.kind === "") return null;
+    if (side) return targetSide === "old" ? (row.left?.n ?? null) : (row.right?.n ?? null);
+    if (targetSide === "old") return row.kind === "-" || row.kind === " " ? (row.old ?? null) : null;
+    return row.kind === "+" || row.kind === " " ? (row.next ?? null) : null;
+  }
+
+  outdatedRowIndex(rows, side, anchor) {
+    const targetLine = noteEndLine(anchor);
+    const primary = anchor.side, fallback = primary === "old" ? "new" : "old";
+    for (const targetSide of [primary, fallback]) {
+      let hasSide = false, closest = -1;
+      for (let i = 0; i < rows.length; i++) {
+        if (this.rowMatchesLine(rows[i], side, targetSide, targetLine)) return i;
+        const n = this.rowLineNumber(rows[i], side, targetSide);
+        if (n === null) continue;
+        hasSide = true;
+        if (n <= targetLine) closest = i;
+      }
+      if (hasSide) return closest;
+    }
+    return -1;
   }
 
   rowMatchesLine(row, side, targetSide, targetLine) {
@@ -2114,13 +2241,16 @@ export default class MyDiff extends View {
 
   buildDisplayItems(rows, side, repoNotes, diffWidth, rowH) {
     const fileNotes = [], noted = new Set();
-    if (!this.history && this.open && this.doc?.anchors) {
+    if (!this.history && this.open && this.doc && !this.fileLoading) {
       for (const n of repoNotes) {
         if (n.path !== this.open) continue;
-        const range = relocateAnchor(n.anchor, this.doc.anchors);
-        if (!range) continue;
-        fileNotes.push({ note: n, range });
-        for (let l = range.start; l <= range.end; l++) noted.add(`${range.side}:${l}`);
+        const range = this.doc.anchors ? relocateAnchor(n.anchor, this.doc.anchors) : null;
+        if (range) {
+          fileNotes.push({ note: n, range, outdated: false, anchorRow: null });
+          for (let l = range.start; l <= range.end; l++) noted.add(`${range.side}:${l}`);
+        } else {
+          fileNotes.push({ note: n, range: null, outdated: true, anchorRow: this.outdatedRowIndex(rows, side, n.anchor) });
+        }
       }
     }
     const items = [], sizes = [], rowToDisplay = new Map(), emitted = new Set();
@@ -2128,6 +2258,21 @@ export default class MyDiff extends View {
     const composer = !this.history ? this.composer : null;
     const newComposerSide = composer && !composer.editId ? composer.anchor.side : null;
     const newComposerEnd = composer && !composer.editId ? noteEndLine(composer.anchor) : null;
+    const pushEntry = (entry) => {
+      emitted.add(entry.note.id);
+      if (composer?.editId === entry.note.id) {
+        composerIndex = items.length;
+        items.push({ kind: "composer" });
+        sizes.push(COMPOSER_H);
+      } else {
+        const h = this.noteCardHeight(entry.note, diffWidth);
+        items.push({ kind: "note", note: entry.note, range: entry.range, outdated: entry.outdated, height: h });
+        sizes.push(h);
+      }
+    };
+    for (const entry of fileNotes) {
+      if (entry.outdated && entry.anchorRow === -1) pushEntry(entry);
+    }
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       rowToDisplay.set(i, items.length);
@@ -2135,23 +2280,19 @@ export default class MyDiff extends View {
       sizes.push(rowH);
       for (const entry of fileNotes) {
         if (emitted.has(entry.note.id)) continue;
-        if (!this.rowMatchesLine(row, side, entry.range.side, entry.range.end)) continue;
-        emitted.add(entry.note.id);
-        if (composer?.editId === entry.note.id) {
-          composerIndex = items.length;
-          items.push({ kind: "composer" });
-          sizes.push(COMPOSER_H);
-        } else {
-          const h = this.noteCardHeight(entry.note, diffWidth);
-          items.push({ kind: "note", note: entry.note, range: entry.range, height: h });
-          sizes.push(h);
-        }
+        const matched = entry.outdated
+          ? entry.anchorRow === i
+          : this.rowMatchesLine(row, side, entry.range.side, entry.range.end);
+        if (matched) pushEntry(entry);
       }
       if (newComposerSide && composerIndex < 0 && this.rowMatchesLine(row, side, newComposerSide, newComposerEnd)) {
         composerIndex = items.length;
         items.push({ kind: "composer" });
         sizes.push(COMPOSER_H);
       }
+    }
+    for (const entry of fileNotes) {
+      if (!emitted.has(entry.note.id)) pushEntry(entry);
     }
     if (composer && composerIndex < 0) {
       composerIndex = items.length;
@@ -2323,7 +2464,7 @@ export default class MyDiff extends View {
           .child(this.barButton(t, "md-whole", "Whole file", this.whole, (cx) => this.toggleWhole(cx), this.whole ? "Show changes only (W)" : "Show the whole file (W)"))
           .child(this.barButton(t, "md-zed", "Zed", false, (cx) => this.openInZed(cx), "Open file in Zed at active line"))
           .when(!history, (e) => e.child(this.barButton(t, "md-viewed", "Viewed", shownViewed, (cx) => this.toggleViewed(cx), shownViewed ? "Unmark viewed (V)" : "Mark viewed and go to next (V)", "assets/check.svg")))))
-        .when(!history && Boolean(this.root), (e) => e.child(this.barButton(t, "md-notes", repoNotes.length ? `Notes (${repoNotes.length})` : "Notes", false, () => this.openNotes(), "View and manage review notes"))))
+        .when(!history && Boolean(this.root), (e) => e.child(this.barButton(t, "md-notes", repoNotes.length ? `Notes (${repoNotes.length})` : "Notes", false, (cx) => this.openNotes(cx), "View and manage review notes"))))
       .child(div().flex_1().min_h(0).relative().when(Boolean(family), (e) => e.font_family(family)).text_size(size)
         .when(this.dimStale, (e) => e.opacity(0.45))
         .child(probe)
