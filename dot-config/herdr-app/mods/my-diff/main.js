@@ -2327,11 +2327,27 @@ export default class MyDiff extends View {
   }
 
   barButton(t, id, label, active, onClick, tip, icon) {
-    return h_flex().id(id).flex_none().h(22).px(7).gap(4).items_center().rounded(5).text_size(11).cursor_pointer()
+    return h_flex().id(id).flex_none().h(20).px(7).gap(4).items_center().rounded(5).text_size(11).cursor_pointer()
       .when(Boolean(tip), (e) => e.tooltip(tip))
       .text_color(active ? t.foreground : t.muted)
       .when(active, (e) => e.bg(t.selected))
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); this.handle.focus(); onClick(cx); })
+      .when(Boolean(icon), (e) => e.child(svg(icon).size(12).flex_none()))
+      .child(label);
+  }
+
+  pillButton(t, id, label, active, onClick, tip, icon) {
+    const on = active === true;
+    return h_flex().id(id).flex_none().h(26).px(9).gap(5).items_center().rounded(8).border_1()
+      .border_color(on ? t.accent : t.border)
+      .bg(on ? t.selected : t.raised)
+      .text_size(11.5)
+      .text_color(active === false ? t.muted : t.foreground)
+      .cursor_pointer()
+      .when(Boolean(tip), (e) => e.tooltip(tip))
+      .hover((s) => s.border_color(t.accent).text_color(t.foreground))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); this.handle.focus(); onClick(cx); })
       .when(Boolean(icon), (e) => e.child(svg(icon).size(12).flex_none()))
@@ -2452,19 +2468,19 @@ export default class MyDiff extends View {
       if (this.hoverRow !== null) { this.hoverRow = null; cx.notify(); }
     });
     const diffPane = v_flex().flex_1().min_w(0).min_h(0)
-      .child(h_flex().h(34).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border).text_size(12)
+      .child(h_flex().h(38).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border).text_size(12)
         .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(openPath ?? ""))
         .when(shown?.add > 0, (e) => e.child(div().text_size(11).text_color(t.ansi2).child(`+${shown.add}`)))
         .when(shown?.del > 0, (e) => e.child(div().text_size(11).text_color(t.ansi1).child(`-${shown.del}`)))
         .when(Boolean(openPath), (e) => e.child(h_flex().flex_none().gap(6).items_center()
-          .child(h_flex().flex_none().rounded(6).gap(1).p(2).bg(t.surface)
+          .child(h_flex().h(26).flex_none().items_center().rounded(8).border_1().border_color(t.border).gap(1).p(2).bg(t.surface)
             .child(this.barButton(t, "md-unified", "Unified", this.mode === "unified", (cx) => this.setMode("unified", cx), "Show one column (S)"))
             .child(this.barButton(t, "md-split", "Split", this.mode === "split", (cx) => this.setMode("split", cx), "Show side by side (S)"))
             .child(this.barButton(t, "md-auto", "Auto", this.mode === "auto", (cx) => this.setMode("auto", cx), "Choose layout automatically")))
-          .child(this.barButton(t, "md-whole", "Whole file", this.whole, (cx) => this.toggleWhole(cx), this.whole ? "Show changes only (W)" : "Show the whole file (W)"))
-          .child(this.barButton(t, "md-zed", "Zed", false, (cx) => this.openInZed(cx), "Open file in Zed at active line"))
-          .when(!history, (e) => e.child(this.barButton(t, "md-viewed", "Viewed", shownViewed, (cx) => this.toggleViewed(cx), shownViewed ? "Unmark viewed (V)" : "Mark viewed and go to next (V)", "assets/check.svg")))))
-        .when(!history && Boolean(this.root), (e) => e.child(this.barButton(t, "md-notes", repoNotes.length ? `Notes (${repoNotes.length})` : "Notes", false, (cx) => this.openNotes(cx), "View and manage review notes"))))
+          .child(this.pillButton(t, "md-whole", "Whole file", this.whole, (cx) => this.toggleWhole(cx), this.whole ? "Show changes only (W)" : "Show the whole file (W)"))
+          .child(this.pillButton(t, "md-zed", "Zed", null, (cx) => this.openInZed(cx), "Open file in Zed at active line"))
+          .when(!history, (e) => e.child(this.pillButton(t, "md-viewed", "Viewed", shownViewed, (cx) => this.toggleViewed(cx), shownViewed ? "Unmark viewed (V)" : "Mark viewed and go to next (V)", "assets/check.svg")))))
+        .when(!history && Boolean(this.root), (e) => e.child(this.pillButton(t, "md-notes", repoNotes.length ? `Notes (${repoNotes.length})` : "Notes", null, (cx) => this.openNotes(cx), "View and manage review notes"))))
       .child(div().flex_1().min_h(0).relative().when(Boolean(family), (e) => e.font_family(family)).text_size(size)
         .when(this.dimStale, (e) => e.opacity(0.45))
         .child(probe)
@@ -2480,7 +2496,7 @@ export default class MyDiff extends View {
     const commitTree = commit ? this.treeFor(commit).rows : NO_FILES;
     const count = commit?.files?.length;
     const filesPane = history && v_flex().w(FILES_WIDTH).flex_none().min_h(0).border_r(1).border_color(t.border)
-      .child(h_flex().h(34).flex_none().px(12).items_center().border_b(1).border_color(t.border).text_size(12).text_color(t.muted)
+      .child(h_flex().h(38).flex_none().px(12).items_center().border_b(1).border_color(t.border).text_size(12).text_color(t.muted)
         .child(div().truncate().child(count === undefined ? "" : `${count} file${count === 1 ? "" : "s"}`)))
       .child(listBox("my-diff-commit-files", commitTree, (row) => row.key, (row) => this.treeRow(row, t, "cm", commit?.open ?? null, true), (key, cx) => this.pickCommitFileRow(key, cx)));
     const workingFiles = workingTree.filter((r) => !r.dir);
