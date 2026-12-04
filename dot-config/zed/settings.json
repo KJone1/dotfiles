@@ -1,4 +1,6 @@
 {
+  "seed_search_query_from_cursor": "selection",
+  "on_new_window": "readme",
   "format_on_save": "on",
   "drag_and_drop_selection": {
     "enabled": false,
@@ -10,7 +12,7 @@
   "git": {
     "auto_fetch": {
       "interval_secs": 60,
-      "enabled": true
+      "enabled": true,
     },
     "hunk_style": "staged_hollow",
     "show_stage_restore_buttons": true,
@@ -76,6 +78,7 @@
   },
   "max_tabs": 1,
   "title_bar": {
+    "show": "always",
     "show_project_items": true,
     "show_menus": false,
     "show_user_picture": false,
