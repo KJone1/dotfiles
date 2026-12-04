@@ -48,8 +48,7 @@ export default class Prompt extends View {
       .child(label(p.field ?? "Name"))
       .child(Input.new(this.input).h(36).px(10).rounded(9).border_1().border_color(this.inputFocused ? t.accent : t.input).bg(t.background).text_size(12.8).text_color(t.foreground))
       .when(Boolean(p.hint), el => el.child(div().pt(6).text_size(11.5).text_color(t.dim).child(p.hint)))
-      .child(h_flex().pt(20).gap(8).justify_end()
-        .child(button("pm-cancel", "Cancel", false, () => closeOverlay(p.overlay)))
+      .child(h_flex().pt(20).justify_end()
         .child(button("pm-save", p.confirm ?? "Save", true, () => this.submit())));
   }
 }
