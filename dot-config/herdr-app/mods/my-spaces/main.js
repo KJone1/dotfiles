@@ -12,11 +12,19 @@ const PROJECTS_FILE = ".config/herdr-app/projects.json";
 const trimmed = (path) => (path.length > 1 ? path.replace(/\/+$/, "") : path);
 const expand = (folder) => trimmed(folder.replace(/^~(?=\/|$)/, home()));
 const projectKey = (machine, folder) => JSON.stringify([machine ?? null, folder]);
+function normalizeHex(raw) {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim().replace(/^#/, "");
+  if (/^[0-9a-fA-F]{6}$/.test(s)) return `#${s.toLowerCase()}`;
+  if (/^[0-9a-fA-F]{3}$/.test(s)) return `#${s[0]}${s[0]}${s[1]}${s[1]}${s[2]}${s[2]}`.toLowerCase();
+  return null;
+}
 const parseProjects = (data) => (Array.isArray(data?.projects) ? data.projects : [])
   .filter((p) => typeof p?.name === "string" && typeof p?.folder === "string")
   .map((p) => {
     const machine = typeof p?.machine === "string" && p.machine ? p.machine : null;
-    return { name: p.name, folder: machine ? trimmed(p.folder) : expand(p.folder), machine };
+    const color = normalizeHex(p?.color);
+    return { name: p.name, folder: machine ? trimmed(p.folder) : expand(p.folder), machine, ...(color ? { color } : {}) };
   });
 
 function find(node, id) {
@@ -76,6 +84,10 @@ const GIT_SCAN = `for d; do (
 // What a stored color name looks like on an avatar (the same in every mod
 // that draws space avatars): one strong color per hue, light and dark alike.
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
+function spaceColor(id) {
+  const color = (shared("space.colors") ?? {})[id] ?? "ansi6";
+  return color.startsWith("#") ? color : (MARK[color] ?? null);
+}
 
 // A space speaks up only when something in it needs you.
 export function glyph(status) {
@@ -239,6 +251,12 @@ export default class Spaces extends View {
           const req = shared("projects.rename");
           setShared("projects.rename", null);
           if (req && typeof req === "object") await this.renameProject(req, cx);
+          continue;
+        }
+        if (command === "color-project") {
+          const req = shared("projects.color");
+          setShared("projects.color", null);
+          if (req && typeof req === "object") await this.colorProject(req, cx);
           continue;
         }
         if (command !== "remove") continue;
@@ -484,7 +502,7 @@ export default class Spaces extends View {
 
   menu(w) {
     // A popup is as tall as its items; height is only the most.
-    openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 200, height: 90, props: { tab: "space", target: { id: w.id } } });
+    openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 200, height: 130, props: { tab: "space", target: { id: w.id, color: spaceColor(w.id) } } });
   }
 
   orderingDue(now) {
@@ -795,6 +813,74 @@ export default class Spaces extends View {
       return;
     }
     this.projects = parseProjects(next);
+    cx.notify();
+  }
+
+  async colorProject(req, cx) {
+    const raw = typeof req.value === "string" ? req.value.trim() : "";
+    const hex = raw ? normalizeHex(raw) : null;
+    if (raw && !hex) {
+      notify({ title: "Invalid hex color", body: "Use a hex color like #ff6b6b or leave empty to reset.", level: "error" });
+      return;
+    }
+    const space = req.id ? spaces().find((s) => s.id === req.id) : null;
+    const applyColor = () => {
+      if (!req.id) return;
+      const colors = { ...(shared("space.colors") ?? {}) };
+      if (hex) colors[req.id] = hex;
+      else delete colors[req.id];
+      setShared("space.colors", colors);
+    };
+    const machine = req.machine ?? space?.machine ?? null;
+    const norm = (f) => (machine ? trimmed(f) : expand(f));
+    const folders = [req.folder, space ? this.places.get(space.id) : null, space?.folder].filter(Boolean).map(norm);
+    const candidates = new Set(folders.map((f) => projectKey(machine, f)));
+    if (!candidates.size) { applyColor(); cx.notify(); return; }
+    const path = `${home()}/${PROJECTS_FILE}`;
+    const text = await fs.readFile(path, "utf8").catch(() => null);
+    let data = {};
+    try {
+      data = text ? JSON.parse(text) : {};
+    } catch {
+      notify({ title: "projects.json is not valid JSON", body: "Fix the file, then change the color again.", level: "error" });
+      return;
+    }
+    const list = Array.isArray(data.projects) ? data.projects : [];
+    let matched = false;
+    let changed = false;
+    const projects = list.map((p) => {
+      if (typeof p?.folder !== "string") return p;
+      const m = typeof p?.machine === "string" && p.machine ? p.machine : null;
+      const f = m ? trimmed(p.folder) : expand(p.folder);
+      if (!candidates.has(projectKey(m, f))) return p;
+      matched = true;
+      if (hex) {
+        if (p.color === hex) return p;
+        changed = true;
+        return { ...p, color: hex };
+      }
+      if (!("color" in p)) return p;
+      changed = true;
+      const { color: _drop, ...rest } = p;
+      return rest;
+    });
+    if (!matched && hex) {
+      const folder = folders[0];
+      const name = space?.name || (!machine && folder === home() ? "~" : base(folder) || folder);
+      projects.push(machine ? { name, folder, machine, color: hex } : { name, folder, color: hex });
+      changed = true;
+    }
+    if (changed) {
+      const next = { ...data, projects };
+      try {
+        await writeTextFile(path, `${JSON.stringify(next, null, 2)}\n`, text);
+      } catch (e) {
+        notify({ title: "Could not save projects.json", body: String(e?.message ?? e), level: "error" });
+        return;
+      }
+      this.projects = parseProjects(next);
+    }
+    applyColor();
     cx.notify();
   }
 
@@ -1324,18 +1410,28 @@ export default class Spaces extends View {
     if (todos && (todos.hidden === true) !== collapsed) cx.timer.after(0, () => run(collapsed ? "layout.hide" : "layout.show", { id: "todos" }));
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
+    this.prepare(sp);
     const current = sp.find(p => p.active);
+    const savedColors = new Map(this.projects.filter((p) => p.color).map((p) => [projectKey(p.machine, p.folder), p.color]));
     const ids = new Set(sp.map(p => p.id));
     const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
     let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
     for (const p of sp) {
+      const pk = this.spaceProjectKey(p, savedColors);
+      if (pk) {
+        const savedColor = savedColors.get(pk);
+        if (kept[p.id] !== savedColor) {
+          kept[p.id] = savedColor;
+          changed = true;
+        }
+        continue;
+      }
       if (kept[p.id] || p.name === "~") continue;
-      const uses = c => Object.values(kept).filter(v => v === c).length;
+      const uses = c => Object.values(kept).filter(v => v === c || v === MARK[c]).length;
       kept[p.id] = palette.reduce((best, c) => uses(c) < uses(best) ? c : best);
       changed = true;
     }
     if (changed) setShared("space.colors", kept);
-    this.prepare(sp);
     const list = this.grouped(t, collapsed);
     setAgentOrder(this.order);
     // Bring the active space into view when it, or its place in the list, changes; a row already in view stays put.

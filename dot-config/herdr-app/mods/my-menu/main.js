@@ -90,6 +90,7 @@ function items(p, agents = [], machines = []) {
       const local = spaces().find((s) => s.id === tg.id)?.machine == null;
       return [
         ["Rename", "space.rename", { id: tg.id }],
+        ["Change color", "project.color", { id: tg.id, color: tg.color ?? "" }],
         ...(local ? [["Show history", "history", { id: tg.id }]] : []),
       ];
     }
@@ -112,6 +113,10 @@ function menuIcon(command) {
 
 function leadIcon(it, t) {
   const a = it[3];
+  if (it[1] === "project.color") {
+    return div().size(16).flex_none().flex().items_center().justify_center()
+      .child(div().size(11).rounded_full().bg(it[2]?.color || t.muted));
+  }
   if (a?.icon) return a.tint ? svg(a.icon).size(16).flex_none().text_color(t.muted) : image(a.icon).size(16).flex_none();
   if (a === "folder") return svg("assets/folder.svg").size(16).flex_none().text_color(t.muted);
   if (a === "server") return svg("mods/workspace-chrome/server.svg").size(16).flex_none().text_color(t.muted);
@@ -203,6 +208,7 @@ export default class Menu extends View {
       run("my-spaces.remove");
       return;
     }
+    if (it[1] === "project.color") return this.colorSpace(it[2].id, it[2].color);
     if (it[1] === "tab.rename" || it[1] === "space.rename") return this.rename(it[1], it[2].id);
     if (it[1] === "pane.rename") return this.renamePane(it[2].pane);
     if (it[1] === "terminal.alias") return this.aliasTerminal(it[2].terminal);
@@ -219,6 +225,21 @@ export default class Menu extends View {
     const term = terminals().find((x) => x.address === terminal);
     closeOverlay(props()?.overlay);
     openOverlay({ mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 192, props: { title: "Rename sub-agent", value: term?.labels?.alias ?? "", label: { terminal, key: "alias" } } });
+  }
+
+  colorSpace(id, color) {
+    const item = spaces().find((s) => s.id === id);
+    closeOverlay(props()?.overlay);
+    openOverlay({
+      mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 214,
+      props: {
+        title: "Change project color",
+        field: "Hex color",
+        value: color || "",
+        hint: "Hex like #ff6b6b. Leave empty to reset to auto.",
+        shared: { key: "projects.color", command: "my-spaces.color-project", extra: { id, folder: item ? place(item) : null, machine: item?.machine ?? null } },
+      },
+    });
   }
 
   rename(command, id) {
