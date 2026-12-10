@@ -20,5 +20,11 @@
     "light": "borders-light",
     "dark": "kanagawa-wave"
   },
-  "appearance": "dark"
+  "appearance": "dark",
+  "layouts": {
+    "main": {
+      "sidebar_button": "rail"
+    }
+  },
+  "updates": "notify"
 }
