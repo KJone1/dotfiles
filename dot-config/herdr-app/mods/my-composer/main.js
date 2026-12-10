@@ -1,6 +1,6 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Button, TextareaState, Textarea } from "gpui-base";
-import { settings, theme, spaces, panes, knownAgents, run, exec, home, checking, shared, setShared, nextCommand, readTextFile, layout } from "herdr";
+import { settings, theme, spaces, panes, knownAgents, run, exec, hc, home, checking, shared, setShared, nextCommand, readTextFile, layout } from "herdr";
 
 const TARGET_KEY = "my-composer.target";
 const PREFS_KEY = "my-composer.preferences";
@@ -298,7 +298,6 @@ export default class Composer extends View {
     this.lastOpenId = null;
     this.openedTabKey = activeTabKey();
     this.agents = [];
-    this.orchestrator = null;
     this.agentKey = null;
     this.model = "";
     this.effort = "";
@@ -402,8 +401,7 @@ export default class Composer extends View {
 
   applyKnown(list) {
     const installed = (list ?? []).filter((a) => a.installed);
-    this.orchestrator = installed.find((a) => a.key === "orchestrator") ?? null;
-    this.agents = installed.filter((a) => a.key !== "orchestrator");
+    this.agents = installed;
     this.reconcileSelection();
   }
 
@@ -588,10 +586,12 @@ export default class Composer extends View {
     cx.notify();
   }
 
-  focusNewTab(before, cx) {
+  focusNewTab(before, cx, name = "", tries = 0) {
     cx.timer.after(150, (cx) => {
       const created = spaces().flatMap((s) => s.tabs ?? []).find((t) => !before.has(t.id));
+      if (!created && name && tries < 20) return this.focusNewTab(before, cx, name, tries + 1);
       if (created) {
+        if (name) run("tab.rename", { id: created.id, name });
         const pane = panes().find((p) => p.tab === created.id && p.terminal);
         if (pane) run("pane.focus", { terminal: pane.terminal });
       }
@@ -651,6 +651,45 @@ export default class Composer extends View {
       this.error = String(e?.message ?? e);
     }
     cx.notify();
+  }
+
+  launchOrchestrator(cx) {
+    if (this.pending) return;
+    const space = resolveSpace(this.target, spaces());
+    const folder = this.target?.folder ?? space?.folder;
+    if (!space || !folder) {
+      this.error = "Open the project first.";
+      cx.notify();
+      return;
+    }
+    const machine = this.target?.machine ?? space.machine ?? null;
+    const before = new Set(spaces().flatMap((s) => (s.tabs ?? []).map((t) => t.id)));
+    this.pending = true;
+    this.menu = null;
+    this.error = "";
+    this.input.blur();
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        const r = await hc([
+          "run", "--bg", "--no-parent", "--label", "icon=workflow", "--json",
+          "--cwd", folder, ...(machine ? ["--on", machine] : []), "orchestrator",
+        ]);
+        if (r.code !== 0) {
+          let message;
+          try { message = JSON.parse(r.stderr || r.stdout).error?.message; } catch {}
+          throw new Error(message || r.stderr || r.stdout || "Couldn't start the orchestrator.");
+        }
+        run("space.select", { id: space.id });
+        run("terminal.keep", { terminal: JSON.parse(r.stdout).address, place: "tab" });
+        run("layout.select", { stack: "work-stack", child: "main" });
+        this.focusNewTab(before, cx, "Orchestrator");
+      } catch (e) {
+        this.pending = false;
+        this.error = String(e?.message ?? e);
+        cx.notify();
+      }
+    });
   }
 
   toggleMenu(name, cx) {
@@ -843,12 +882,7 @@ export default class Composer extends View {
 
     const below = h_flex().pt(2).gap(8).justify_center().items_center()
       .child(quickBtn("quick-terminal", "mods/workspace-chrome/terminal.svg", "Terminal", (cx) => this.quickLaunch(null, cx)))
-      .when(Boolean(this.orchestrator), (el) => el.child(quickBtn(
-        "quick-orchestrator",
-        this.orchestrator.icon || "assets/orchestrator.svg",
-        this.orchestrator.name || "Orchestrator",
-        (cx) => this.quickLaunch(this.orchestrator, cx),
-      )));
+      .child(quickBtn("quick-orchestrator", "assets/orchestrator.svg", "Orchestrator", (cx) => this.launchOrchestrator(cx)));
 
     const skillList = skills.rows.length || skills.loading
       ? v_flex()
