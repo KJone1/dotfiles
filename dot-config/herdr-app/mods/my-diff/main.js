@@ -184,13 +184,53 @@ function relocateAnchor(anchor, candidates) {
   return match;
 }
 
+function dedentLines(lines) {
+  const raw = lines.map((l) => String(l ?? ""));
+  let min = Infinity;
+  for (const line of raw) {
+    if (!line.trim()) continue;
+    let cols = 0;
+    for (const ch of line) {
+      if (ch === " ") cols++;
+      else if (ch === "\t") cols += 4 - (cols % 4);
+      else break;
+    }
+    if (cols < min) min = cols;
+    if (min === 0) break;
+  }
+  if (!min || min === Infinity) return raw;
+  return raw.map((line) => {
+    if (!line.trim()) return "";
+    let cols = 0, i = 0;
+    for (; i < line.length && cols < min; i++) {
+      const ch = line[i];
+      if (ch === " ") cols++;
+      else if (ch === "\t") cols += 4 - (cols % 4);
+      else break;
+    }
+    return " ".repeat(Math.max(0, cols - min)) + line.slice(i);
+  });
+}
+
+function codeFence(lines) {
+  let max = 2;
+  for (const line of lines) {
+    for (const m of String(line).match(/`+/g) ?? []) {
+      if (m.length > max) max = m.length;
+    }
+  }
+  return "`".repeat(max + 1);
+}
+
 function formatReviewNotes(notes, outdated = null) {
   return ["Review notes:", ...notes.map((note, idx) => {
     const a = note.anchor, start = a.line, end = noteEndLine(a), kind = noteKindLabel(a);
     const loc = start === end ? `${note.path}:${start}` : `${note.path}:${start}-${end}`;
     const tag = outdated?.has(note.id) ? " [Outdated]" : "";
-    const lines = noteLinesList(a);
-    const snippet = lines.length > 1 ? `Lines:\n${lines.join("\n")}` : `Line: ${lines[0] ?? ""}`;
+    const lines = dedentLines(noteLinesList(a));
+    const label = lines.length > 1 ? "Lines:" : "Line:";
+    const fence = codeFence(lines);
+    const snippet = `${label}\n${fence}\n${lines.join("\n")}\n${fence}`;
     return `${idx + 1}. ${loc} (${kind})${tag}\n${snippet}\nNote: ${note.body}`;
   })].join("\n\n");
 }
@@ -664,7 +704,7 @@ class ReviewNotes {
   }
 
   render() {
-    const t = theme(), i = this.info, notes = this.notes(), outdated = repoOutdated(i.repoKey);
+    const t = theme(), family = settings().font_family, i = this.info, notes = this.notes(), outdated = repoOutdated(i.repoKey);
     const repo = i.root ? i.root.split("/").filter(Boolean).pop() : "";
     return v_flex().id("my-diff-notes").track_focus(this.handle).w_full().h_full().min_h(0).p(16).gap(10)
       .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(this.id); cx.stop_propagation(); } })
@@ -676,15 +716,21 @@ class ReviewNotes {
         .when(!notes.length, (e) => e.child(div().text_color(t.dim).child("Drag across diff lines or click the gutter pen icon to add a note.")))
         .children(notes.map((n) => {
           const stale = outdated.has(n.id);
-          const lines = noteLinesList(n.anchor);
-          const preview = lines.length > 1 ? `${lines[0] || "(empty line)"} (+${lines.length - 1} more)` : (lines[0] || "(empty line)");
-          return v_flex().flex_none().p(8).gap(4).rounded(6).bg(t.surface)
+          const lines = dedentLines(noteLinesList(n.anchor));
+          const codeBox = v_flex().w_full().min_w(0).px(8).py(6).rounded(4).border_1().border_color(t.border).bg(t.background).overflow_hidden()
+            .when(Boolean(family), (e) => e.font_family(family))
+            .text_size(11.5).text_color(t.muted)
+            .children(lines.map((line) => {
+              const shown = untab(String(line ?? "")).replace(/^ +/, (s) => "\u00a0".repeat(s.length));
+              return div().min_w(0).line_height("16px").whitespace_normal().child(shown || " ");
+            }));
+          return v_flex().flex_none().p(8).gap(6).rounded(6).bg(t.surface)
             .when(stale, (e) => e.border_1().border_color(tint(t.ansi3, "66")))
             .child(h_flex().items_center().gap(6)
               .child(div().flex_1().min_w(0).truncate().text_size(12).child(`${n.path} · ${noteRangeLabel(n.anchor)}`))
               .when(stale, (e) => e.child(outdatedBadge(t)))
               .child(dialogButton("remove-" + n.id, "Remove", t, (_e, cx) => this.drop(n.id, cx))))
-            .child(div().text_size(11.5).text_color(t.dim).truncate().child(preview))
+            .child(codeBox)
             .child(div().text_size(12.5).child(n.body));
         }))
       ).child(Scrollbar.vertical("my-diff-note-list").absolute().inset_0()))
@@ -2090,13 +2136,18 @@ export default class MyDiff extends View {
     return div().w(v.gutter).flex_none().pr(6).text_right().whitespace_nowrap().text_color(v.t.dim).child(n === undefined || n === null ? "" : String(n));
   }
 
-  noteButton(id, noted, onClick, v) {
+  noteButton(id, onClick, v) {
     return div().id(id).w(20).h_full().flex_none().flex().items_center().justify_center().rounded(4).cursor_pointer()
-      .text_color(noted ? v.t.accent : v.t.dim)
+      .text_color(v.t.dim)
       .hover((s) => s.bg(v.t.hover).text_color(v.t.foreground))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
       .child(svg("assets/square-pen.svg").size(12).flex_none());
+  }
+
+  rowMark(el, noted, isCursor, v) {
+    const washed = this.cursorWash(el, isCursor, v);
+    return noted ? washed.child(div().absolute().top(0).bottom(0).left(0).w(3).bg(v.t.accent)) : washed;
   }
 
   unifiedRow(row, index, v) {
@@ -2111,15 +2162,15 @@ export default class MyDiff extends View {
     const noted = !this.history && v.noted.has(`${lineSide}:${lineNum}`);
     const selected = Boolean(v.selection && index >= v.selection.startRow && index <= v.selection.endRow);
     const isCursor = this.cursor?.row === index;
-    const showPen = !this.history && (noted || isCursor || v.hoverRow === `${index}:`);
-    return this.cursorWash(
+    const showPen = !this.history && (isCursor || v.hoverRow === `${index}:`);
+    return this.rowMark(
       h_flex().id(`d-${index}`).relative().w_full().h(v.height).flex_none().items_center()
         .when(selected, (e) => e.bg(v.selBg))
         .when(!selected && Boolean(bg), (e) => e.bg(bg))
         .on_mouse_down("left", (_e, cx) => this.startLineDown(index, "", row, cx))
         .on_mouse_move((e, cx) => this.hoverOrDragRow(index, "", e, cx)),
-      isCursor, v)
-      .child(showPen ? this.noteButton(`note-u-${index}-${lineSide}-${lineNum}`, noted || isCursor, (cx) => this.openNoteOnLine(index, lineSide, lineNum, cx), v) : div().w(20).flex_none())
+      noted, isCursor, v)
+      .child(showPen ? this.noteButton(`note-u-${index}-${lineSide}-${lineNum}`, (cx) => this.openNoteOnLine(index, lineSide, lineNum, cx), v) : div().w(20).flex_none())
       .child(this.lineNumber(row.old, v))
       .child(this.lineNumber(row.next, v))
       .child(div().w(14).flex_none().text_center().text_color(signColor).child(sign))
@@ -2140,13 +2191,13 @@ export default class MyDiff extends View {
       const noted = !this.history && v.noted.has(`${tag}:${side.n}`);
       const selected = Boolean(v.selection && v.selection.side === tag && index >= v.selection.startRow && index <= v.selection.endRow);
       const isCursor = this.cursor?.row === index && (this.cursor.side === tag || !this.cursor.side);
-      const showPen = !this.history && (noted || isCursor || v.hoverRow === `${index}:${tag}`);
-      return this.cursorWash(
+      const showPen = !this.history && (isCursor || v.hoverRow === `${index}:${tag}`);
+      return this.rowMark(
         el.when(selected, (e) => e.bg(v.selBg))
           .when(!selected && Boolean(bg), (e) => e.bg(bg))
           .on_mouse_down("left", (_e, cx) => this.startLineDown(index, tag, row, cx)),
-        isCursor, v)
-        .child(showPen ? this.noteButton(`note-s-${index}-${tag}-${side.n}`, noted || isCursor, (cx) => this.openNoteOnLine(index, tag, side.n, cx), v) : div().w(20).flex_none())
+        noted, isCursor, v)
+        .child(showPen ? this.noteButton(`note-s-${index}-${tag}-${side.n}`, (cx) => this.openNoteOnLine(index, tag, side.n, cx), v) : div().w(20).flex_none())
         .child(this.lineNumber(side.n, v)).child(this.diffText(side, v));
     };
     return h_flex().w_full().h(v.height).flex_none().child(half(row.left, "old")).child(div().w(1).h_full().flex_none().bg(v.t.border)).child(half(row.right, "new"));

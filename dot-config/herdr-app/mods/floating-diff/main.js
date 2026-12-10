@@ -2,7 +2,7 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, Textarea, TextareaState, v_virtual_list } from "gpui-base";
 import { spaces, panes, machines, exec, hc, agents, notify, readTextFile, watchFolder, theme, settings, window, shared, setShared, props, openOverlay, closeOverlay, nextCommand, checking } from "herdr";
 
-const MOD = "floating-diff", DIALOG_W = "92%", DIALOG_H = "92%", FLOAT_CONTEXT = "floating_diff_inner", BACK_ACTION = "floating_diff:back", REFOCUS_MS = 300;
+const MOD = "floating-diff", DIALOG_W = "85%", DIALOG_H = "85%", FLOAT_CONTEXT = "floating_diff_inner", BACK_ACTION = "floating_diff:back", REFOCUS_MS = 300;
 const LAYOUT = "floating-diff.layout", DETACHED = "detached HEAD", LOADING = "Loading changes…", NOT_A_REPO = "Not a git repository";
 const TREE_WIDTH = 340, TREE_MIN = 160, TREE_MAX_SHARE = 0.6, DIVIDER_HIT = 7, SPLIT_MIN_WIDTH = 760, MODE_KEY = "my-diff.mode", VIEWED_KEY = "my-diff.viewed", VIEWED_MOST = 800, NOTES_KEY = "my-diff.notes", NOTES_SHARED = "my-diff.notes", OUTDATED_SHARED = "my-diff.outdated";
 
@@ -85,6 +85,21 @@ async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, 
 // Reads write nothing under .git (no index refresh or lock, no fsmonitor cookie):
 // the folder watch would see it, and every refresh would start the next one.
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "diff.autoRefreshIndex=false"];
+
+async function readBranchCounts(git) {
+  const counts = await git(["rev-list", "--left-right", "--count", "@{upstream}...HEAD"]);
+  let behind = 0, ahead = 0, hasUpstream = false;
+  if (counts.code === 0) {
+    hasUpstream = true;
+    const [b, a] = counts.stdout.trim().split(/\s+/);
+    behind = Number(b) || 0;
+    ahead = Number(a) || 0;
+  } else {
+    const unpushed = await git(["rev-list", "--count", "HEAD", "--not", "--remotes"]);
+    if (unpushed.code === 0) ahead = Number(unpushed.stdout.trim()) || 0;
+  }
+  return { behind, ahead, hasUpstream };
+}
 const countLines = (text) => text ? text.split("\n").length - Number(text.endsWith("\n")) : 0;
 const DIFF_MOST = 6000, DIFF_LONG = 2000, WORD_TOKENS = 300, WORDS_BUDGET = 6000000;
 const WIDE_GLYPH = /[\p{Ideographic}\p{Emoji_Presentation}\p{Extended_Pictographic}\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\ufe10-\ufe19\ufe30-\ufe6f\uff01-\uff60\uffe0-\uffe6]/gu;
@@ -221,13 +236,53 @@ function relocateAnchor(anchor, candidates) {
   return match;
 }
 
+function dedentLines(lines) {
+  const raw = lines.map((l) => String(l ?? ""));
+  let min = Infinity;
+  for (const line of raw) {
+    if (!line.trim()) continue;
+    let cols = 0;
+    for (const ch of line) {
+      if (ch === " ") cols++;
+      else if (ch === "\t") cols += 4 - (cols % 4);
+      else break;
+    }
+    if (cols < min) min = cols;
+    if (min === 0) break;
+  }
+  if (!min || min === Infinity) return raw;
+  return raw.map((line) => {
+    if (!line.trim()) return "";
+    let cols = 0, i = 0;
+    for (; i < line.length && cols < min; i++) {
+      const ch = line[i];
+      if (ch === " ") cols++;
+      else if (ch === "\t") cols += 4 - (cols % 4);
+      else break;
+    }
+    return " ".repeat(Math.max(0, cols - min)) + line.slice(i);
+  });
+}
+
+function codeFence(lines) {
+  let max = 2;
+  for (const line of lines) {
+    for (const m of String(line).match(/`+/g) ?? []) {
+      if (m.length > max) max = m.length;
+    }
+  }
+  return "`".repeat(max + 1);
+}
+
 function formatReviewNotes(notes, outdated = null) {
   return ["Review notes:", ...notes.map((note, idx) => {
     const a = note.anchor, start = a.line, end = noteEndLine(a), kind = noteKindLabel(a);
     const loc = start === end ? `${note.path}:${start}` : `${note.path}:${start}-${end}`;
     const tag = outdated?.has(note.id) ? " [Outdated]" : "";
-    const lines = noteLinesList(a);
-    const snippet = lines.length > 1 ? `Lines:\n${lines.join("\n")}` : `Line: ${lines[0] ?? ""}`;
+    const lines = dedentLines(noteLinesList(a));
+    const label = lines.length > 1 ? "Lines:" : "Line:";
+    const fence = codeFence(lines);
+    const snippet = `${label}\n${fence}\n${lines.join("\n")}\n${fence}`;
     return `${idx + 1}. ${loc} (${kind})${tag}\n${snippet}\nNote: ${note.body}`;
   })].join("\n\n");
 }
@@ -728,7 +783,7 @@ class ReviewNotes {
   }
 
   render() {
-    const t = theme(), i = this.info, notes = this.notes(), outdated = repoOutdated(i.repoKey);
+    const t = theme(), family = settings().font_family, i = this.info, notes = this.notes(), outdated = repoOutdated(i.repoKey);
     const repo = i.root ? i.root.split("/").filter(Boolean).pop() : "";
     return v_flex().id("my-diff-notes").track_focus(this.handle).w_full().h_full().min_h(0).p(16).gap(10)
       .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(this.id); cx.stop_propagation(); } })
@@ -740,15 +795,21 @@ class ReviewNotes {
         .when(!notes.length, (e) => e.child(div().text_color(t.dim).child("Drag across diff lines or click the gutter pen icon to add a note.")))
         .children(notes.map((n) => {
           const stale = outdated.has(n.id);
-          const lines = noteLinesList(n.anchor);
-          const preview = lines.length > 1 ? `${lines[0] || "(empty line)"} (+${lines.length - 1} more)` : (lines[0] || "(empty line)");
-          return v_flex().flex_none().p(8).gap(4).rounded(6).bg(t.surface)
+          const lines = dedentLines(noteLinesList(n.anchor));
+          const codeBox = v_flex().w_full().min_w(0).px(8).py(6).rounded(4).border_1().border_color(t.border).bg(t.background).overflow_hidden()
+            .when(Boolean(family), (e) => e.font_family(family))
+            .text_size(11.5).text_color(t.muted)
+            .children(lines.map((line) => {
+              const shown = untab(String(line ?? "")).replace(/^ +/, (s) => "\u00a0".repeat(s.length));
+              return div().min_w(0).line_height("16px").whitespace_normal().child(shown || " ");
+            }));
+          return v_flex().flex_none().p(8).gap(6).rounded(6).bg(t.surface)
             .when(stale, (e) => e.border_1().border_color(tint(t.ansi3, "66")))
             .child(h_flex().items_center().gap(6)
               .child(div().flex_1().min_w(0).truncate().text_size(12).child(`${n.path} · ${noteRangeLabel(n.anchor)}`))
               .when(stale, (e) => e.child(outdatedBadge(t)))
               .child(dialogButton("remove-" + n.id, "Remove", t, (_e, cx) => this.drop(n.id, cx))))
-            .child(div().text_size(11.5).text_color(t.dim).truncate().child(preview))
+            .child(codeBox)
             .child(div().text_size(12.5).child(n.body));
         }))
       ).child(Scrollbar.vertical("my-diff-note-list").absolute().inset_0()))
@@ -899,7 +960,7 @@ export default class MyDiff extends View {
     this.files = []; this.loaded = false; this.doc = null; this.linesText = ""; this.longest = 0; this.gutterChars = 4; this.collapsed = new Set(); this.collapsedRev = 0; this.worktrees = [];
     this.drag = null; this.dragWidth = null; this.hoverDivider = false; this.viewPx = 0; this.viewH = 0; this.sectionSplit = null; this.sectionDrag = null; this.hoverGrip = false; this.whole = false; this.gapBusy = null; this.hoverRow = null;
     this.history = false; this.commits = []; this.commitsText = null; this.commit = null;
-    this.pulling = false; this.pullAt = 0; this.pushing = false; this.ahead = 0; this.behind = 0; this.hasUpstream = false;
+    this.pulling = false; this.pullAt = 0; this.pushing = false; this.ahead = 0; this.behind = 0; this.hasUpstream = false; this.countsSeq = 0;
     this.measuredCol = null; this.cursor = null; this.selection = null; this.lineDrag = null; this.composer = null;
     this.fileLoading = false; this.dimStale = false; this.loadSeq = 0; this.outdatedSeq = 0; this.pendingRevealRow = null; this.pendingRevealComposer = false;
     this.handle = cx.focus_handle();
@@ -1063,7 +1124,7 @@ export default class MyDiff extends View {
     if (visiting) {
       this.context?.watch?.pending?.cancel();
       this.context = { key: next, on, dirtyAt: 0, unchecked: new Set() }; this.root = null; this.branch = null; this.worktrees = []; this.files = []; this.loaded = false; this.open = null; this.whole = false; this.gapBusy = null; this.collapsed = new Set(); this.collapsedRev++;
-      this.commits = []; this.commitsText = null; this.commit = null; this.sectionSplit = null; this.sectionDrag = null; this.ahead = 0; this.behind = 0; this.hasUpstream = false;
+      this.commits = []; this.commitsText = null; this.commit = null; this.sectionSplit = null; this.sectionDrag = null; this.ahead = 0; this.behind = 0; this.hasUpstream = false; this.countsSeq++;
       this.clearDiffInteraction(); this.diffScroll.reset(); this.loadSeq++; this.outdatedSeq++; this.fileLoading = false; this.dimStale = false;
       this.setLines([]); this.error = null; this.note = null; this.limited = false;
       // A load left behind in another folder (a slow git, a read that never ends) must not hold this one.
@@ -1129,26 +1190,14 @@ export default class MyDiff extends View {
             stats[path] = { add: old.add + (Number(a) || 0), del: old.del + (Number(d) || 0), binary: a === "-" };
           }
         }
+        const countsSeq = this.countsSeq;
         const [head, trees, counts] = await Promise.all([
           git(["symbolic-ref", "--short", "-q", "HEAD"]),
           git(["worktree", "list", "--porcelain"]),
-          git(["rev-list", "--left-right", "--count", "@{upstream}...HEAD"]),
+          readBranchCounts(git),
         ]);
-        let behind = 0, ahead = 0, hasUpstream = false;
-        if (counts.code === 0) {
-          hasUpstream = true;
-          const [b, a] = counts.stdout.trim().split(/\s+/);
-          behind = Number(b) || 0;
-          ahead = Number(a) || 0;
-        } else {
-          const unpushed = await git(["rev-list", "--count", "HEAD", "--not", "--remotes"]);
-          if (unpushed.code === 0) ahead = Number(unpushed.stdout.trim()) || 0;
-        }
         if (!this.current(context)) return;
-        if (behind !== this.behind || ahead !== this.ahead || hasUpstream !== this.hasUpstream) {
-          this.behind = behind; this.ahead = ahead; this.hasUpstream = hasUpstream;
-          changed = true;
-        }
+        if (countsSeq === this.countsSeq && this.applyBranchCounts(counts)) changed = true;
         if (await this.loadCommits(context)) { changed = true; this.openNewest(cx); }
         const signature = [hasHead, status.stdout, ...results.map((r) => r.stdout), head.stdout, trees.stdout].join("\0\0");
         if (signature === context.signature && !this.error) {
@@ -1934,6 +1983,12 @@ export default class MyDiff extends View {
     });
   }
 
+  applyBranchCounts({ behind, ahead, hasUpstream }) {
+    if (behind === this.behind && ahead === this.ahead && hasUpstream === this.hasUpstream) return false;
+    this.behind = behind; this.ahead = ahead; this.hasUpstream = hasUpstream;
+    return true;
+  }
+
   push(cx) {
     if (this.pushing || !this.root) return;
     const root = this.root, on = this.on, context = this.context, hasUpstream = this.hasUpstream;
@@ -1956,6 +2011,13 @@ export default class MyDiff extends View {
         r = { code: 1, stdout: "", stderr: String(e?.message ?? e) };
       }
       const ok = r.code === 0;
+      if (ok && this.current(context)) {
+        const counts = await readBranchCounts((args) => exec("git", [...READ, ...args], { cwd: root, on })).catch(() => null);
+        if (counts && this.current(context)) {
+          this.countsSeq++;
+          this.applyBranchCounts(counts);
+        }
+      }
       notify({
         title: ok ? `Pushed ${name}` : `Push failed: ${name}`,
         body: (ok ? r.stdout || r.stderr : r.stderr || r.stdout).trim().slice(-300),
@@ -2208,13 +2270,18 @@ export default class MyDiff extends View {
     return div().w(v.gutter).flex_none().pr(6).text_right().whitespace_nowrap().text_color(v.t.dim).child(n === undefined || n === null ? "" : String(n));
   }
 
-  noteButton(id, noted, onClick, v) {
+  noteButton(id, onClick, v) {
     return div().id(id).w(20).h_full().flex_none().flex().items_center().justify_center().rounded(4).cursor_pointer()
-      .text_color(noted ? v.t.accent : v.t.dim)
+      .text_color(v.t.dim)
       .hover((s) => s.bg(v.t.hover).text_color(v.t.foreground))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); onClick(cx); })
       .child(svg("assets/square-pen.svg").size(12).flex_none());
+  }
+
+  rowMark(el, noted, isCursor, v) {
+    const washed = this.cursorWash(el, isCursor, v);
+    return noted ? washed.child(div().absolute().top(0).bottom(0).left(0).w(3).bg(v.t.accent)) : washed;
   }
 
   unifiedRow(row, index, v) {
@@ -2229,15 +2296,15 @@ export default class MyDiff extends View {
     const noted = !this.history && v.noted.has(`${lineSide}:${lineNum}`);
     const selected = Boolean(v.selection && index >= v.selection.startRow && index <= v.selection.endRow);
     const isCursor = this.cursor?.row === index;
-    const showPen = !this.history && (noted || isCursor || v.hoverRow === `${index}:`);
-    return this.cursorWash(
+    const showPen = !this.history && (isCursor || v.hoverRow === `${index}:`);
+    return this.rowMark(
       h_flex().id(`d-${index}`).relative().w_full().h(v.height).flex_none().items_center()
         .when(selected, (e) => e.bg(v.selBg))
         .when(!selected && Boolean(bg), (e) => e.bg(bg))
         .on_mouse_down("left", (_e, cx) => this.startLineDown(index, "", row, cx))
         .on_mouse_move((e, cx) => this.hoverOrDragRow(index, "", e, cx)),
-      isCursor, v)
-      .child(showPen ? this.noteButton(`note-u-${index}-${lineSide}-${lineNum}`, noted || isCursor, (cx) => this.openNoteOnLine(index, lineSide, lineNum, cx), v) : div().w(20).flex_none())
+      noted, isCursor, v)
+      .child(showPen ? this.noteButton(`note-u-${index}-${lineSide}-${lineNum}`, (cx) => this.openNoteOnLine(index, lineSide, lineNum, cx), v) : div().w(20).flex_none())
       .child(this.lineNumber(row.old, v))
       .child(this.lineNumber(row.next, v))
       .child(div().w(14).flex_none().text_center().text_color(signColor).child(sign))
@@ -2258,13 +2325,13 @@ export default class MyDiff extends View {
       const noted = !this.history && v.noted.has(`${tag}:${side.n}`);
       const selected = Boolean(v.selection && v.selection.side === tag && index >= v.selection.startRow && index <= v.selection.endRow);
       const isCursor = this.cursor?.row === index && (this.cursor.side === tag || !this.cursor.side);
-      const showPen = !this.history && (noted || isCursor || v.hoverRow === `${index}:${tag}`);
-      return this.cursorWash(
+      const showPen = !this.history && (isCursor || v.hoverRow === `${index}:${tag}`);
+      return this.rowMark(
         el.when(selected, (e) => e.bg(v.selBg))
           .when(!selected && Boolean(bg), (e) => e.bg(bg))
           .on_mouse_down("left", (_e, cx) => this.startLineDown(index, tag, row, cx)),
-        isCursor, v)
-        .child(showPen ? this.noteButton(`note-s-${index}-${tag}-${side.n}`, noted || isCursor, (cx) => this.openNoteOnLine(index, tag, side.n, cx), v) : div().w(20).flex_none())
+        noted, isCursor, v)
+        .child(showPen ? this.noteButton(`note-s-${index}-${tag}-${side.n}`, (cx) => this.openNoteOnLine(index, tag, side.n, cx), v) : div().w(20).flex_none())
         .child(this.lineNumber(side.n, v)).child(this.diffText(side, v));
     };
     return h_flex().w_full().h(v.height).flex_none().child(half(row.left, "old")).child(div().w(1).h_full().flex_none().bg(v.t.border)).child(half(row.right, "new"));
@@ -2805,7 +2872,7 @@ export default class MyDiff extends View {
     return div().id("mdf-around").size_full().flex().items_center().justify_center()
       .on_scroll_wheel((_e, cx) => cx.stop_propagation())
       .on_click(() => this.closeDialog())
-      .child(div().id("mdf-box").w(DIALOG_W).max_w("95%").h(DIALOG_H).flex_none()
+      .child(div().id("mdf-box").w(DIALOG_W).h(DIALOG_H).flex_none()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .on_click((_e, cx) => cx.stop_propagation())
         .child(panel));
