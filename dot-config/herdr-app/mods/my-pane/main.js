@@ -5,10 +5,8 @@
 // this pane. Props from the app: { pane, terminal }. Click: focus the pane.
 
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, v_flex, Scrollbar } from "gpui-base";
+import { h_flex, v_flex } from "gpui-base";
 import { panes, props, run, theme, home, layout, spaces, openOverlay, closeOverlay, shared, setShared, checking, window, readTextFile, exec, notify } from "herdr";
-
-const DIFF_ROOT = "my-diff.root", DIFF_HEADER = "my-diff.header", DIFF_LAYOUT = "my-diff.layout", DIFF_FOLD = "my-diff.fold", DIFF_PULL = "my-diff.pull", DIFF_TAB = "Git Diff";
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -622,7 +620,7 @@ export default class Pane extends View {
     this.scriptKey = null;
     this.scriptDetecting = false;
     this.scriptPending = false;
-    if (checking() || props()?.picker || props()?.scriptPopup) return;
+    if (checking() || props()?.scriptPopup) return;
     cx.timer.every(15000, (cx) => {
       if (window()?.visible === false) return;
       const p = this.me();
@@ -690,159 +688,27 @@ export default class Pane extends View {
       .child(svg(`mods/pane/${icon}.svg`).size(14));
   }
 
-  branchPill(t, p, d) {
-    const many = (d.worktrees?.length ?? 0) > 1;
-    const pill = h_flex().gap(4).items_center().px(6).py(1).rounded(4).border_1().border_color(t.border).text_size(11).text_color(t.muted)
-      .child(svg("assets/git-branch.svg").size(11).flex_none())
-      .child(div().max_w(260).truncate().child(d.branch));
-    if (!many) return pill;
-    return pill
-      .id(`diff-branch-${p.pane}`)
-      .cursor_pointer()
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .child(svg("mods/workspace-chrome/chevron-down.svg").size(11).flex_none())
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        const rows = Math.min(d.worktrees.length, 6);
-        openOverlay({ mod: "my-pane", kind: "popup", frame: "none", width: 340, height: rows * 30 + 10, at: "pointer", props: { picker: p.tab } });
-      });
-  }
-
-  picker(t) {
-    const tab = props().picker;
-    const d = shared(DIFF_HEADER)?.[tab];
-    const list = d?.worktrees ?? [];
-    return v_flex()
-      .relative()
-      .w_full()
-      .max_h(190)
-      .rounded(8)
-      .border_1()
-      .border_color(t.border)
-      .bg(t.popover)
-      .child(v_flex()
-        .id("wt-list")
-        .w_full()
-        .max_h(188)
-        .p(4)
-        .text_size(13)
-        .overflow_y_scroll()
-        .children(list.map((w, i) => {
-          const current = w.path === d.root;
-          return h_flex()
-            .id(`wt-${i}`)
-            .flex_none()
-            .h(30)
-            .px(8)
-            .gap(8)
-            .items_center()
-            .rounded(6)
-            .cursor_pointer()
-            .hover((s) => s.bg(t.selected))
-            .on_click(() => {
-              closeOverlay(props().overlay);
-              if (!current) setShared(DIFF_ROOT, { ...(shared(DIFF_ROOT) ?? {}), [tab]: w.path });
-            })
-            .child(div().size(14).flex_none().when(current, (e) => e.child(svg("mods/workspace-chrome/check.svg").size(14).text_color(t.accent))))
-            .child(div().flex_1().min_w(0).truncate().font_medium().text_color(t.foreground).child(w.branch));
-        })))
-      .child(Scrollbar.vertical("wt-list").mode("always").absolute().inset_0());
-  }
-
-  treeToggle(t, p) {
-    const collapsed = Boolean(shared(DIFF_LAYOUT)?.collapsed);
-    return div().id(`diff-tree-${p.pane}`).size(22).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer().text_color(t.muted)
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .tooltip(collapsed ? "Show files" : "Hide files")
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        const cur = shared(DIFF_LAYOUT) ?? {};
-        setShared(DIFF_LAYOUT, { ...cur, collapsed: !cur.collapsed });
-      })
-      .child(svg(`assets/panel-left-${collapsed ? "open" : "close"}.svg`).size(14));
-  }
-
-  foldToggle(t, p, d) {
-    const folded = Boolean(d?.folded);
-    return div().id(`diff-fold-${p.pane}`).size(22).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer().text_color(t.muted)
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .tooltip(folded ? "Expand all folders" : "Collapse all folders")
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        setShared(DIFF_FOLD, { ...(shared(DIFF_FOLD) ?? {}), [p.tab]: { collapsed: !folded, at: Date.now() } });
-      })
-      .child(svg(`assets/chevrons-${folded ? "up-down" : "down-up"}.svg`).size(14));
-  }
-
-  pullButton(t, p, d) {
-    const pulling = Boolean(d?.pulling);
-    return h_flex()
-      .id(`diff-pull-${p.pane}`)
-      .gap(4)
-      .items_center()
-      .px(6)
-      .py(1)
+  iconAction(t, id, path, tip, onClick) {
+    return div()
+      .id(id)
+      .p(3)
       .rounded(4)
-      .border_1()
-      .border_color(t.border)
-      .text_size(11)
-      .text_color(pulling ? t.working : t.muted)
-      .when(!pulling, (e) => e.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
-      .tooltip(pulling ? "Pulling…" : "Pull changes (P)")
+      .text_color(t.dim)
+      .cursor_pointer()
+      .tooltip(tip)
+      .hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        if (pulling) return;
-        setShared(DIFF_PULL, { ...(shared(DIFF_PULL) ?? {}), [p.tab]: { at: Date.now() } });
+        onClick();
       })
-      .child(pulling
-        ? svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.working).spin(900)
-        : svg("assets/arrow-down.svg").size(11).flex_none())
-      .child(pulling ? "Pulling…" : "Pull");
-  }
-
-  diffHeader(t, p) {
-    const d = shared(DIFF_HEADER)?.[p.tab];
-    return h_flex()
-      .size_full()
-      .px(14)
-      .gap(8)
-      .items_center()
-      .bg(t.surface)
-      .border_b(1)
-      .border_color(t.border)
-      .text_size(13)
-      .text_color(t.foreground)
-      .child(this.treeToggle(t, p))
-      .when(Boolean(d?.foldable) && !shared(DIFF_LAYOUT)?.collapsed, (e) => e.child(this.foldToggle(t, p, d)))
-      .child(svg("assets/git-compare-thin.svg").size(15).flex_none().text_color(t.muted))
-      .child(div().font_semibold().child(DIFF_TAB))
-      .when(Boolean(d?.repo), (e) => e.child(div().truncate().child(d.repo)))
-      .when(Boolean(d?.branch), (e) => e.child(this.branchPill(t, p, d)).child(this.pullButton(t, p, d)))
-      .when(d?.files != null, (e) => e.child(div().px(5).py(1).rounded(4).border_1().border_color(t.border).text_size(10).text_color(t.muted).child(`${d.files} file${d.files === 1 ? "" : "s"}`)))
-      .child(div().flex_1())
-      .when(d?.files != null, (e) => e
-        .child(div().text_size(11).text_color(t.ansi2).child(`+${d.add}`))
-        .child(div().text_size(11).text_color(t.ansi1).child(`-${d.del}`)))
-      .child(div().id(`diff-close-${p.pane}`).size(22).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer().text_color(t.muted)
-        .hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-        .on_click((_e, cx) => {
-          cx.stop_propagation();
-          if (this.tabOf(p)?.panes > 1) run("pane.close", { pane: p.pane });
-          else run("tab.close", { id: p.tab, confirmed: true });
-        })
-        .child(svg("assets/x.svg").size(14)));
+      .child(svg(path).size(14));
   }
 
   render(cx) {
     const t = theme();
     if (props()?.scriptPopup) return renderScriptPopup(props().scriptPopup, props().overlay);
-    if (props()?.picker) return this.picker(t);
     const p = this.me();
-    if (p?.mod === "my-diff") return this.diffHeader(t, p);
     if (!p) return div();
     const space = this.spaceOf(p);
     if (p.terminal && !checking()) this.detectScripts(cx, p);
@@ -882,21 +748,14 @@ export default class Pane extends View {
         el.child(scriptControl(t, this.scriptProject, { pane, tab: p.tab, space: space?.id ?? null }))
       )
       .when(Boolean(p.terminal), (el) => el
-        .child(div()
-          .id(`ph-md-${pane}`)
-          .p(3)
-          .rounded(4)
-          .text_color(t.dim)
-          .cursor_pointer()
-          .tooltip("Git Diff")
-          .hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-          .on_click((_e, cx) => {
-            cx.stop_propagation();
-            run("pane.focus", { pane });
-            run("mod.open", { name: "floating-diff" });
-          })
-          .child(svg("assets/git-compare-thin.svg").size(14))))
+        .child(this.iconAction(t, `ph-ft-${pane}`, "assets/folder.svg", "Files", () => {
+          run("pane.focus", { pane });
+          openOverlay({ mod: "filetree", kind: "dialog", width: 0.55, height: 0.8 });
+        }))
+        .child(this.iconAction(t, `ph-md-${pane}`, "assets/git-compare-thin.svg", "Git Diff", () => {
+          run("pane.focus", { pane });
+          run("mod.open", { name: "floating-diff" });
+        })))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
       .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))

@@ -102,8 +102,6 @@ const TAB_X = 24;
 const TREE_TAB_X = 43;
 const TAB_PAD = 8;
 const AGENT_ROW = 28;
-const DIFF_PROGRAM = { icon: "assets/git-compare-thin.svg", tint: true };
-const diffTabIds = (ps) => new Set(ps.filter((p) => p.mod === "my-diff").map((p) => p.tab));
 const tabX = (tree) => (tree ? TREE_TAB_X : TAB_X);
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 const rank = (s) => RANK[s] ?? 0;
@@ -286,7 +284,7 @@ export default class Spaces extends View {
       });
     }
     const tab = (space.tabs ?? []).find((x) => x.active);
-    if (tab && !diffTabIds(panes()).has(tab.id)) renameDialog("tab.rename", { id: tab.id }, tab.named ? tab.name : "", "Rename tab");
+    if (tab) renameDialog("tab.rename", { id: tab.id }, tab.named ? tab.name : "", "Rename tab");
   }
 
   checkNew(cx) {
@@ -1072,7 +1070,6 @@ export default class Spaces extends View {
     const orchestrators = new Set(all.filter((x) => x.labels?.icon === "workflow").map((x) => x.address));
     const ps = panes().map((p) => orchestrators.has(p.terminal) ? { ...p, program: { ...p.program, icon: "assets/orchestrator.svg", tint: true } } : p);
     const leads = leadPanes(ps);
-    const diffTabs = diffTabIds(ps);
     this.places = new Map(sp.map((s) => [s.id, trimmed(place(s, ps) ?? "")]));
     this.byProject = new Map(sp.map((s) => [s.id, (s.tabs ?? []).map((tab) => {
       const lead = leads.get(tab.id);
@@ -1081,8 +1078,7 @@ export default class Spaces extends View {
         const agent = members.find((a) => a.pane === pane.pane);
         return { pane, subs: agent ? this.kids.get(agent.address) ?? [] : [] };
       });
-      const diff = diffTabs.has(tab.id);
-      return { tab, name: label(tab, lead), program: lead?.program?.agent ? lead.program : diff ? DIFF_PROGRAM : lead?.program, agents: members, subs: members.flatMap((a) => this.kids.get(a.address) ?? []), rows, diff };
+      return { tab, name: label(tab, lead), program: lead?.program, agents: members, subs: members.flatMap((a) => this.kids.get(a.address) ?? []), rows };
     })]));
   }
 
@@ -1142,14 +1138,9 @@ export default class Spaces extends View {
     return this.iconButton(`gear-${key}`, tip, "settings", open, t);
   }
 
-  closeTab(tab, t) {
-    return this.iconButton(`close-${tab.id}`, "Close tab", "x", () => run("tab.close", { id: tab.id, confirmed: true }), t);
-  }
-
-  paneRow(w, tab, r, x, here, t, main, n, diff) {
+  paneRow(w, tab, r, x, here, t, main, n) {
     const p = r.pane;
     const id = `pane-${p.pane}`;
-    const bare = main && diff;
     const menu = main ? () => this.tabMenu(w, tab) : () => this.paneMenu(p);
     const key = `pane:${p.pane}`;
     const open = !this.closed.has(key);
@@ -1168,7 +1159,7 @@ export default class Spaces extends View {
       .when(p.status === "blocked" && !here, (el) => el.bg(t.blocked + "14"))
       .cursor_pointer()
       .on_hover((h, cx) => { if (!h) this.hoverGear = null; this.hovering(id, cx, h); })
-      .when(!bare, (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); menu(); }))
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); menu(); })
       .on_click(() => {
         this.showMain();
         if (!w.active) run("space.select", { id: w.id });
@@ -1176,7 +1167,7 @@ export default class Spaces extends View {
       })
       .when(Boolean(lead), (el) => el.child(lead))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(this.hoverSpace === id ? t.accent : lit ? t.foreground : t.muted).child(p.zoomed ? `${name} Z` : name))
-      .when(this.hoverSpace === id, (el) => el.child(bare ? this.closeTab(tab, t) : this.gear(p.pane, main ? "Tab menu" : "Pane menu", menu, t)))
+      .when(this.hoverSpace === id, (el) => el.child(this.gear(p.pane, main ? "Tab menu" : "Pane menu", menu, t)))
       .when(r.subs.length > 0, (el) => el.child(foldControl(key, r.subs.map((s) => kidStatus(s.t, this.listed)), r.subs.length, open, (cx) => this.toggle(key, cx), t)));
     return shell(id, x, here, t)
       .child(row)
@@ -1184,9 +1175,9 @@ export default class Spaces extends View {
   }
 
   tabRow(w, item, x, t) {
-    const { tab, subs, diff } = item;
+    const { tab, subs } = item;
     const here = w.active && tab.active;
-    if (item.rows.length > 1) return this.draggable(v_flex().id(`tab-group-${tab.id}`).flex_none().gap(2), w, tab, t).children(item.rows.map((r, i) => this.paneRow(w, tab, r, x, here, t, i === 0, i + 1, diff)));
+    if (item.rows.length > 1) return this.draggable(v_flex().id(`tab-group-${tab.id}`).flex_none().gap(2), w, tab, t).children(item.rows.map((r, i) => this.paneRow(w, tab, r, x, here, t, i === 0, i + 1)));
     const indent = TAB_PAD;
     const lead = leadMark(t, tab.status, programIcon(item.program, 16, t.foreground), 16);
     const id = `tab-${tab.id}`;
@@ -1206,7 +1197,7 @@ export default class Spaces extends View {
       .when(tab.status === "blocked" && !here, (el) => el.bg(t.blocked + "14"))
       .cursor_pointer()
       .on_hover((h, cx) => { if (!h) this.hoverGear = null; this.hovering(id, cx, h); })
-      .when(!diff, (el) => el.on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.tabMenu(w, tab); }))
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); this.tabMenu(w, tab); })
       .on_click(() => {
         this.showMain();
         if (!w.active) run("space.select", { id: w.id });
@@ -1214,7 +1205,7 @@ export default class Spaces extends View {
       })
       .when(Boolean(lead), (el) => el.child(lead))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(this.hoverSpace === id ? t.accent : lit ? t.foreground : t.muted).child(tab.zoomed ? `${item.name} Z` : item.name))
-      .when(this.hoverSpace === id, (el) => el.child(diff ? this.closeTab(tab, t) : this.gear(tab.id, "Tab menu", () => this.tabMenu(w, tab), t)))
+      .when(this.hoverSpace === id, (el) => el.child(this.gear(tab.id, "Tab menu", () => this.tabMenu(w, tab), t)))
       .when(subs.length > 0, (el) => el.child(foldControl(key, subs.map((s) => kidStatus(s.t, this.listed)), subs.length, open, (cx) => this.toggle(key, cx), t)));
     return this.draggable(shell(id, x, here, t), w, tab, t)
       .child(row)

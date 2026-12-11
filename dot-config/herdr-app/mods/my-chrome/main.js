@@ -1,6 +1,6 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { exec, theme, run, props, window, shared, setShared, updates, layout, settings, readTextFile, writeTextFile, spaces, panes, focused, openOverlay } from "herdr";
+import { exec, theme, run, props, window, shared, setShared, updates, layout, settings, readTextFile, writeTextFile, openOverlay } from "herdr";
 
 const AWAKE_PID = "caffeinate.pid";
 const SETTINGS = "$HOME/.config/herdr-app/settings.json";
@@ -24,44 +24,6 @@ function toggleSidebar() {
   // Mods edited before the rail went by width still read the flag.
   setShared("sidebar.collapsed", !narrow());
   run("layout.resize", { id: "sidebar", px: narrow() ? (shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
-}
-
-const DIFF_TAB = "Git Diff", DIFF_ROOT = "my-diff.root", DIFF_HEADER = "my-diff.header";
-
-function setDiffRoot(tab, folder) {
-  const all = shared(DIFF_ROOT) ?? {};
-  if (all[tab] !== folder) setShared(DIFF_ROOT, { ...all, [tab]: folder });
-}
-
-const within = (folder, path) => folder === path || folder.startsWith(path + "/");
-
-// The root to write for a click in `folder`, or null when the tab already shows it. A worktree nested in the shown repo wins over the repo.
-function diffTarget(folder, header) {
-  const tree = (header?.worktrees ?? []).filter((w) => within(folder, w.path)).sort((a, b) => b.path.length - a.path.length)[0];
-  if (tree) return tree.path === header.root ? null : tree.path;
-  return header?.root && within(folder, header.root) ? null : folder;
-}
-
-function clickedFolder(space) {
-  const f = focused();
-  const p = f?.pane && panes().find((x) => x.pane === f.pane);
-  if (p?.mod) return null;
-  return f?.cwd || p?.cwd || space?.folder || null;
-}
-
-function openDiffTab() {
-  run("layout.select", { stack: "work-stack", child: "main" });
-  const space = spaces().find((s) => s.active);
-  const folder = clickedFolder(space);
-  const diffTabs = new Set(panes().filter((p) => p.mod === "my-diff").map((p) => p.tab));
-  const existing = space?.tabs.find((t) => diffTabs.has(t.id));
-  if (existing) {
-    const target = folder && diffTarget(folder, shared(DIFF_HEADER)?.[existing.id]);
-    if (target) setDiffRoot(existing.id, target);
-    run("tab.select", { id: existing.id });
-    return;
-  }
-  run("tab.new", { mod: "my-diff", name: DIFF_TAB, space: space?.id ?? null, props: { folder } });
 }
 
 export default class WorkspaceChrome extends View {
@@ -149,8 +111,6 @@ export default class WorkspaceChrome extends View {
         .tooltip("Add project")))
       .when(!collapsed, el => el.child(this.button("keep-awake", (c) => svg("assets/coffee.svg").size(15).text_color(this.awake ? (settings().dark ? t.ansi3 : t.accent) : c), (_e, cx) => this.toggleAwake(cx))
         .tooltip(this.awake ? "Keep awake: on" : "Keep awake")))
-      .when(!collapsed, el => el.child(this.button("git-diff", (c) => svg("assets/git-compare-thin.svg").size(15).text_color(c), openDiffTab)
-        .tooltip(DIFF_TAB)))
       .when(!collapsed, el => el.child(this.button("dark-mode", (c) => svg(settings().dark ? "assets/sun.svg" : "assets/moon.svg").size(15).text_color(c), () => this.toggleDark())
         .tooltip(settings().dark ? "Light mode" : "Dark mode")))
       .when(!collapsed, el => el.child(this.button("settings", (c) => svg("assets/settings.svg").size(15).text_color(c), (_e, cx) => {

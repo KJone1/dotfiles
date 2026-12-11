@@ -4,7 +4,7 @@ import { spaces, panes, machines, exec, hc, agents, notify, readTextFile, watchF
 
 const MOD = "floating-diff", DIALOG_W = "85%", DIALOG_H = "85%", FLOAT_CONTEXT = "floating_diff_inner", BACK_ACTION = "floating_diff:back", REFOCUS_MS = 300;
 const LAYOUT = "floating-diff.layout", DETACHED = "detached HEAD", LOADING = "Loading changes…", NOT_A_REPO = "Not a git repository";
-const TREE_WIDTH = 340, TREE_MIN = 160, TREE_MAX_SHARE = 0.6, DIVIDER_HIT = 7, SPLIT_MIN_WIDTH = 760, MODE_KEY = "my-diff.mode", VIEWED_KEY = "my-diff.viewed", VIEWED_MOST = 800, NOTES_KEY = "my-diff.notes", NOTES_SHARED = "my-diff.notes", OUTDATED_SHARED = "my-diff.outdated";
+const TREE_WIDTH = 340, TREE_MIN = 160, TREE_MAX_SHARE = 0.6, DIVIDER_HIT = 7, SPLIT_MIN_WIDTH = 760, MODE_KEY = "floating-diff.mode", VIEWED_KEY = "floating-diff.viewed", VIEWED_MOST = 800, NOTES_KEY = "floating-diff.notes", NOTES_SHARED = "floating-diff.notes", OUTDATED_SHARED = "floating-diff.outdated";
 
 function folderOf(s, ps) {
   const tabs = s.tabs ?? [];
@@ -28,7 +28,7 @@ async function countBlobLines(blob, root, on) {
   const key = `${on ?? ""}|${root}|${blob}`;
   if (blobLineCounts.has(key)) return blobLineCounts.get(key);
   try {
-    const r = await exec("sh", ["-c", COUNT_BLOB_LINES, "my-diff-count", blob], { cwd: root, on });
+    const r = await exec("sh", ["-c", COUNT_BLOB_LINES, "floating-diff-count", blob], { cwd: root, on });
     const n = r.code === 0 ? Number(r.stdout.trim()) || 0 : 0;
     if (r.code === 0) blobLineCounts.set(key, n);
     return n;
@@ -785,13 +785,13 @@ class ReviewNotes {
   render() {
     const t = theme(), family = settings().font_family, i = this.info, notes = this.notes(), outdated = repoOutdated(i.repoKey);
     const repo = i.root ? i.root.split("/").filter(Boolean).pop() : "";
-    return v_flex().id("my-diff-notes").track_focus(this.handle).w_full().h_full().min_h(0).p(16).gap(10)
+    return v_flex().id("floating-diff-notes").track_focus(this.handle).w_full().h_full().min_h(0).p(16).gap(10)
       .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(this.id); cx.stop_propagation(); } })
       .bg(t.popover).text_color(t.foreground).text_size(12.5)
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().min_w(0).font_semibold().text_size(15).truncate().child(i.branch ? `Review notes · ${repo} (${i.branch})` : `Review notes · ${repo}`))
         .child(dialogClose("notes-close", t, () => closeOverlay(this.id))))
-      .child(div().flex_1().min_h(0).relative().child(v_flex().id("my-diff-note-list").absolute().inset_0().overflow_y_scroll().gap(8)
+      .child(div().flex_1().min_h(0).relative().child(v_flex().id("floating-diff-note-list").absolute().inset_0().overflow_y_scroll().gap(8)
         .when(!notes.length, (e) => e.child(div().text_color(t.dim).child("Drag across diff lines or click the gutter pen icon to add a note.")))
         .children(notes.map((n) => {
           const stale = outdated.has(n.id);
@@ -812,7 +812,7 @@ class ReviewNotes {
             .child(codeBox)
             .child(div().text_size(12.5).child(n.body));
         }))
-      ).child(Scrollbar.vertical("my-diff-note-list").absolute().inset_0()))
+      ).child(Scrollbar.vertical("floating-diff-note-list").absolute().inset_0()))
       .child(h_flex().justify_end().gap(8)
         .child(dialogButton("notes-copy", this.copied ? "Copied" : "Copy notes", t, (_e, cx) => {
           cx.write_to_clipboard(formatReviewNotes(notes, repoOutdated(i.repoKey)));
@@ -871,13 +871,13 @@ class SendNotes {
 
   render() {
     const t = theme(), notes = this.notes(), list = this.agentList();
-    return v_flex().id("my-diff-send").track_focus(this.handle).w_full().h_full().min_h(0).p(16).gap(10)
+    return v_flex().id("floating-diff-send").track_focus(this.handle).w_full().h_full().min_h(0).p(16).gap(10)
       .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(this.id); cx.stop_propagation(); } })
       .bg(t.popover).text_color(t.foreground).text_size(12.5)
       .child(h_flex().items_center().gap(8)
         .child(div().flex_1().min_w(0).font_semibold().text_size(15).truncate().child(`Send ${notes.length} note${notes.length === 1 ? "" : "s"} to agent`))
         .child(dialogClose("send-close", t, () => closeOverlay(this.id))))
-      .child(div().flex_1().min_h(0).relative().child(v_flex().id("my-diff-agent-list").absolute().inset_0().overflow_y_scroll().gap(4)
+      .child(div().flex_1().min_h(0).relative().child(v_flex().id("floating-diff-agent-list").absolute().inset_0().overflow_y_scroll().gap(4)
         .when(!list.length, (e) => e.child(div().text_color(t.dim).child("No running agents found.")))
         .children(list.map((a) => {
           const sending = this.busy === a.address;
@@ -890,7 +890,7 @@ class SendNotes {
             .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(`${a.space_name} / ${a.tab_name}`))
             .child(div().flex_none().text_size(11).text_color(t.dim).child(a.address));
         }))
-      ).child(Scrollbar.vertical("my-diff-agent-list").absolute().inset_0()))
+      ).child(Scrollbar.vertical("floating-diff-agent-list").absolute().inset_0()))
       .when(Boolean(this.error), (e) => e.child(div().text_size(11.5).text_color(t.ansi1).child(this.error)))
       .child(div().text_size(11).text_color(t.dim).child("Click an agent to send notes with hc send and clear them."));
   }
@@ -920,7 +920,7 @@ class ShortcutsDialog {
 
   render() {
     const t = theme();
-    return v_flex().id("my-diff-shortcuts").track_focus(this.handle).w_full().h_full().p(16).gap(10)
+    return v_flex().id("floating-diff-shortcuts").track_focus(this.handle).w_full().h_full().p(16).gap(10)
       .on_key_down((e, cx) => {
         if (e.key === "escape" || e.key === "?" || e.key_char === "?") { closeOverlay(this.id); cx.stop_propagation(); }
       })
@@ -965,7 +965,7 @@ export default class MyDiff extends View {
     this.fileLoading = false; this.dimStale = false; this.loadSeq = 0; this.outdatedSeq = 0; this.pendingRevealRow = null; this.pendingRevealComposer = false;
     this.handle = cx.focus_handle();
     cx.bind_keys([{ keystroke: "escape", action: BACK_ACTION, context: FLOAT_CONTEXT }]);
-    this.diffScroll = new DiffScroller("my-diff-rows");
+    this.diffScroll = new DiffScroller("floating-diff-rows");
     const savedMode = localStorage.getItem(MODE_KEY);
     this.mode = savedMode === "split" || savedMode === "unified" ? savedMode : "auto";
     try { this.viewed = JSON.parse(localStorage.getItem(VIEWED_KEY) ?? "{}") ?? {}; } catch { this.viewed = {}; }
@@ -1513,7 +1513,7 @@ export default class MyDiff extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("sh", ["-c", READ_CONTEXT, "my-diff-context", doc.oldBlob, String(first), String(last)], { cwd: root, on });
+        const r = await exec("sh", ["-c", READ_CONTEXT, "floating-diff-context", doc.oldBlob, String(first), String(last)], { cwd: root, on });
         const lines = r.stdout.replace(/\n$/, "").split("\n");
         if (r.code !== 0 || lines.length !== count) throw new Error("Could not read unchanged lines from Git.");
         if (this.doc !== doc || this.context !== context) return;
@@ -2368,7 +2368,7 @@ export default class MyDiff extends View {
     const c = this.composer, t = v.t;
     if (!c) return div().h(COMPOSER_H).flex_none();
     const outdated = Boolean(c.editId && repoOutdated(this.repoKey()).has(c.editId));
-    return div().id("my-diff-inline-composer").w_full().h(COMPOSER_H).flex_none().px(16).py(4).font_family(".SystemUIFont")
+    return div().id("floating-diff-inline-composer").w_full().h(COMPOSER_H).flex_none().px(16).py(4).font_family(".SystemUIFont")
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_key_down((e, cx) => { if (e.key === "escape") { this.closeComposer(cx); cx.stop_propagation(); } })
       .child(v_flex().size_full().rounded(8).border_1().border_color(outdated ? t.ansi3 : t.accent).bg(t.popover).px(10).py(6).gap(4)
@@ -2711,7 +2711,7 @@ export default class MyDiff extends View {
       .child(h_flex().h(38).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border).text_size(12).text_color(t.muted)
         .child(div().flex_1().min_w(0).truncate().child(count === undefined ? "" : `${count} file${count === 1 ? "" : "s"}`))
         .when(Boolean(count), (e) => e.child(foldBtn("mdf-fold-commit", commit))))
-      .child(listBox("my-diff-commit-files", commitTree, (row) => row.key, (row) => this.treeRow(row, t, "cm", commit?.open ?? null, true), (key, cx) => this.pickCommitFileRow(key, cx)));
+      .child(listBox("floating-diff-commit-files", commitTree, (row) => row.key, (row) => this.treeRow(row, t, "cm", commit?.open ?? null, true), (key, cx) => this.pickCommitFileRow(key, cx)));
     const workingFiles = workingTree.filter((r) => !r.dir);
     const filePos = this.open ? workingFiles.findIndex((r) => r.file.path === this.open) + 1 : 0;
     const filesCount = this.files.length ? (filePos > 0 ? `${filePos} of ${this.files.length}` : String(this.files.length)) : (this.loaded ? "0" : "");
@@ -2735,23 +2735,23 @@ export default class MyDiff extends View {
       .when(Boolean(footer), (e) => e.child(footer));
     const filesH = this.filesSectionHeight();
     const filesCard = sectionCard(
-      "my-diff-sec-files", 1, "Files", filesCount, !history,
+      "floating-diff-sec-files", 1, "Files", filesCount, !history,
       (cx) => this.activateSection(false, cx),
       workingTree.length
-        ? listBox("my-diff-files", workingTree, (row) => row.key, (row) => this.treeRow(row, t, "wt", this.open, !history), (key, cx) => this.pickWorkingRow(key, cx))
-        : emptyBody("my-diff-files-empty", filesEmpty || "No uncommitted changes", (cx) => this.activateSection(false, cx)),
+        ? listBox("floating-diff-files", workingTree, (row) => row.key, (row) => this.treeRow(row, t, "wt", this.open, !history), (key, cx) => this.pickWorkingRow(key, cx))
+        : emptyBody("floating-diff-files-empty", filesEmpty || "No uncommitted changes", (cx) => this.activateSection(false, cx)),
       this.limited ? div().px(10).py(4).border_t(1).border_color(t.border).text_size(11).text_color(t.dim).child("Showing the first 1,000 changed files") : null,
       this.files.length ? foldBtn("mdf-fold-files", this) : null,
     ).h(filesH).flex_none();
     const commitsCard = sectionCard(
-      "my-diff-sec-commits", 2, "Commits", commitsCount, history,
+      "floating-diff-sec-commits", 2, "Commits", commitsCount, history,
       (cx) => this.activateSection(true, cx),
       this.commits.length
-        ? listBox("my-diff-commits", this.commits, (c) => c.sha, (c) => this.commitRow(c, t, history), (key, cx) => this.pickCommit(key, cx), COMMIT_ROW)
-        : emptyBody("my-diff-commits-empty", commitsEmpty || "No commits", (cx) => this.activateSection(true, cx)),
+        ? listBox("floating-diff-commits", this.commits, (c) => c.sha, (c) => this.commitRow(c, t, history), (key, cx) => this.pickCommit(key, cx), COMMIT_ROW)
+        : emptyBody("floating-diff-commits-empty", commitsEmpty || "No commits", (cx) => this.activateSection(true, cx)),
     ).flex_1();
     const gripHot = Boolean(this.sectionDrag) || this.hoverGrip;
-    const sectionGrip = div().id("my-diff-section-resize").h(SECTION_GAP).flex_none().flex().items_center().justify_center().cursor_row_resize()
+    const sectionGrip = div().id("floating-diff-section-resize").h(SECTION_GAP).flex_none().flex().items_center().justify_center().cursor_row_resize()
       .on_hover((hovered, cx) => { this.hoverGrip = hovered; cx.notify(); })
       .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.startSectionDrag(e, filesH, cx); })
       .child(div().w(GRIP_W).h(2).rounded(1).bg(gripHot ? t.accent : t.border));
@@ -2760,7 +2760,7 @@ export default class MyDiff extends View {
       .child(sectionGrip)
       .child(commitsCard);
     const hot = Boolean(this.drag) || this.hoverDivider;
-    const divider = div().id("my-diff-divider").relative().w(DIVIDER_HIT).flex_none().cursor_col_resize()
+    const divider = div().id("floating-diff-divider").relative().w(DIVIDER_HIT).flex_none().cursor_col_resize()
       .on_hover((hovered, cx) => { this.hoverDivider = hovered; cx.notify(); })
       .on_mouse_down("left", (e) => this.startDrag(e, treeWidth))
       .child(div().absolute().top(0).bottom(0).left((DIVIDER_HIT - 1) / 2).w(1).bg(hot ? t.accent : t.border));
