@@ -50,6 +50,7 @@ export default class Todos extends View {
     this.hover = null;
     this.dragId = null;
     this.overId = null;
+    try { this.collapsed = JSON.parse(localStorage.getItem("todos.folded") ?? "false") === true; } catch { this.collapsed = false; }
     this.px = find(layout(), "todos")?.size?.px ?? 200;
     this.manual = null; // the height the person dragged to; null follows the content
     this.content = null;
@@ -133,7 +134,19 @@ export default class Todos extends View {
     cx.notify();
   }
 
+  setCollapsed(collapsed) {
+    this.collapsed = collapsed;
+    try { localStorage.setItem("todos.folded", JSON.stringify(collapsed)); } catch {}
+  }
+
+  toggleCollapse(cx) {
+    this.setCollapsed(!this.collapsed);
+    if (this.collapsed && (this.editing || this.adding)) this.close(cx);
+    else cx.notify();
+  }
+
   startAdding(cx) {
+    if (this.collapsed) this.setCollapsed(false);
     if (this.adding) {
       this.input.focus();
       return;
@@ -287,9 +300,10 @@ export default class Todos extends View {
     if (narrow()) return div();
     const rows = [...this.items.filter((i) => !i.done), ...this.items.filter((i) => i.done)].map((i) => this.row(i, t));
     const empty = rows.length === 0 && !this.adding;
-    if (empty || this.px < MIN_H + GAP || this.content) cx.timer.after(0, () => this.fit(empty ? null : this.content ?? 0));
+    const hidden = empty || (this.collapsed && !this.adding);
+    if (hidden || this.px < MIN_H + GAP || this.content) cx.timer.after(0, () => this.fit(hidden ? null : this.content ?? 0));
     const grip = div().id("todo-resize").h(GAP).flex_none().flex().items_center().justify_center()
-      .when(!empty, (el) => el.cursor_row_resize()
+      .when(!hidden, (el) => el.cursor_row_resize()
         .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); this.startResize(e, cx); })
         .on_window_mouse_move((e, cx) => this.moveResize(e, cx))
         .on_window_mouse_up("left", (_e, cx) => this.endResize(cx))
@@ -299,13 +313,19 @@ export default class Todos extends View {
         if (e.key === "escape") { this.close(cx); cx.stop_propagation(); }
       }))
       .child(h_flex().h(31).flex_none().pl(16).pr(16).items_center().justify_between().text_size(11.5).text_color(t.dim)
-        .child("Tasks")
+        .child(h_flex().gap(4).items_center()
+          .child("Tasks")
+          .when(rows.length > 0, (el) => el.child(div().id("todo-fold").size(20).flex_none().rounded(6).flex().items_center().justify_center().cursor_pointer()
+            .on_hover((on, cx) => this.hovering("todo-fold", on, cx))
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_mouse_up("left", (_e, cx) => { cx.stop_propagation(); this.toggleCollapse(cx); })
+            .child(svg(`mods/workspace-chrome/chevron-${this.collapsed ? "right" : "down"}.svg`).size(11).text_color(this.hover === "todo-fold" ? t.foreground : t.dim)))))
         .child(div().id("todo-new").size(20).flex_none().flex().items_center().justify_center().rounded(6).hover((s) => s.bg(t.input))
           .on_hover((on, cx) => this.hovering("todo-new", on, cx))
           .tooltip("Add task")
           .on_click((_e, cx) => this.startAdding(cx))
           .child(svg("assets/plus.svg").size(13).text_color(this.hover === "todo-new" ? t.foreground : t.dim))))
-      .when(!empty, (el) => el.child(v_flex().flex_1().min_h(0).px(8).pb(8).overflow_y_scrollbar().mode("always")
+      .when(!hidden, (el) => el.child(v_flex().flex_1().min_h(0).px(8).pb(8).overflow_y_scrollbar().mode("always")
         .on_mouse_up("left", (_e, cx) => { this.dragId = null; this.overId = null; cx.notify(); })
         .child(v_flex().id("todo-list").flex_none().on_size_change((size) => this.fit(size.height))
           .when(this.adding, (el) => el.child(div().flex_none().h(32).mb(4).flex().child(this.field(t))))
