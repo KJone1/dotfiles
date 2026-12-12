@@ -109,7 +109,7 @@ const baseName = (dir) => dir.split(/[\\/]/).filter(Boolean).pop() || dir;
 function frameRadius() {
   let pane = null;
   try { pane = paneFrame(layout()); } catch {}
-  const r = Number(pane?.radius ?? 6);
+  const r = Number(pane?.radius ?? pane?.corners?.radii?.[0] ?? 6);
   return Math.max(0, Math.min(6, Number.isFinite(r) ? r : 6));
 }
 
@@ -1000,7 +1000,8 @@ export default class Pane extends View {
     const pic = icon(p.program, 14, t.dim);
     const st = p.status;
     const pane = p.pane;
-    const bottom = paneFrame(layout())?.header?.position === "bottom";
+    const frame = paneFrame(layout());
+    const bottom = frame?.header?.position === "bottom";
     const lead = st === "working"
       ? h_flex().w(14).flex_none().justify_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900))
       : pic;
