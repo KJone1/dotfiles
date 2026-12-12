@@ -5,7 +5,7 @@
 
 import * as fs from "fs/promises";
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle, Popover } from "gpui-base";
 import { agents, terminals, focused, setAgentOrder, spaces, machines, panes, run, openOverlay, exec, hc, home, theme, shared, setShared, watchFolder, window, layout, pickFolder, writeTextFile, notify, nextCommand } from "herdr";
 
 const PROJECTS_FILE = ".config/herdr-app/projects.json";
@@ -233,6 +233,7 @@ export default class Spaces extends View {
     this.hoverSpace = null;
     this.hoverGear = null;
     this.hoverPlus = null;
+    this.openMenu = null;
     this.loadProjects(cx);
     cx.spawn(async (cx) => {
       for (;;) {
@@ -1109,7 +1110,13 @@ export default class Spaces extends View {
       })
       .when(Boolean(lead), (el) => el.child(div().mr(8).child(lead)))
       .child(div().flex_1().min_w(0).truncate().text_color(this.hoverSpace === id ? t.accent : on ? t.foreground : t.muted).child(k.labels?.alias || k.name || k.template || k.program?.name || k.address))
-      .when(this.hoverSpace === id, (el) => el.child(this.gear(k.address, "Sub-agent menu", menu, t)));
+      .when(this.hoverSpace === id || this.openMenu === `sub:${k.address}`, (el) => el.child(this.gearPopover(`sub:${k.address}`, "Sub-agent menu", [
+        ["Rename", "mods/workspace-chrome/square-pen.svg", () => {
+          const term = terminals().find((x) => x.address === k.address);
+          openOverlay({ mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 192, props: { title: "Rename sub-agent", value: term?.labels?.alias ?? "", label: { terminal: k.address, key: "alias" } } });
+        }],
+        ["Close", "mods/workspace-chrome/x.svg", () => run("terminal.kill", { terminal: k.address })],
+      ], t)));
   }
 
   subMenu(k) {
@@ -1124,18 +1131,47 @@ export default class Spaces extends View {
     openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 240, height: 90, props: { tab: "pane-close", target: { pane: p.pane } } });
   }
 
-  iconButton(id, tip, icon, act, t) {
-    return div().id(id).size(20).flex_none().rounded(6).flex().items_center().justify_center()
+  popoverMenu(menuId, items, t) {
+    return v_flex().id(`pop-menu-${menuId}`).w(210).p(4).rounded(8).border_1().border_color(t.border).bg(t.popover).shadow_xl().text_size(13.5)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .children(items.map(([label, icon, act], i) => h_flex().id(`pm-${menuId}-${i}`).h(30).px(8).gap(9).rounded(6).items_center().cursor_pointer()
+        .text_color(t.foreground).hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => { cx.stop_propagation(); this.openMenu = null; this.hoverGear = null; cx.notify(); act(); })
+        .child(svg(icon).size(14).flex_none().text_color(t.muted))
+        .child(div().flex_1().min_w(0).truncate().child(label))));
+  }
+
+  gearPopover(menuId, tip, items, t) {
+    const id = `gear-${menuId}`;
+    const trigger = div().id(id).size(20).flex_none().rounded(6).flex().items_center().justify_center().cursor_pointer()
       .hover(s => s.bg(t.input))
       .on_hover((h, cx) => { if (h ? this.hoverGear !== id : this.hoverGear === id) { this.hoverGear = h ? id : null; cx.notify(); } })
       .tooltip(tip)
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_mouse_up("left", (_e, cx) => { cx.stop_propagation(); this.hoverGear = null; cx.notify(); act(); })
-      .child(svg(`mods/workspace-chrome/${icon}.svg`).size(13).text_color(this.hoverGear === id ? t.foreground : t.dim));
+      .child(svg("mods/workspace-chrome/settings.svg").size(13).text_color(this.hoverGear === id || this.openMenu === menuId ? t.foreground : t.dim));
+    return Popover.new(`pop-${menuId}`)
+      .anchor("top_left")
+      .open(this.openMenu === menuId)
+      .on_open_change((open, cx) => {
+        this.openMenu = open ? menuId : (this.openMenu === menuId ? null : this.openMenu);
+        if (!open) this.hoverGear = null;
+        cx.notify();
+      })
+      .trigger(trigger)
+      .content(this.popoverMenu(menuId, items, t));
   }
 
-  gear(key, tip, open, t) {
-    return this.iconButton(`gear-${key}`, tip, "settings", open, t);
+  tabMenuItems(tab) {
+    return [
+      ["Rename tab", "mods/workspace-chrome/square-pen.svg", () => openOverlay({ mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 192, props: { title: "Rename tab", value: tab?.named ? tab.name : "", command: { name: "tab.rename", args: { id: tab.id } } } })],
+      ["Close tab", "mods/workspace-chrome/x.svg", () => run("tab.close", { id: tab.id, confirmed: true })],
+    ];
+  }
+
+  paneMenuItems(p) {
+    return [
+      ["Rename pane", "mods/workspace-chrome/square-pen.svg", () => openOverlay({ mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 192, props: { title: "Rename pane", value: p.name ?? "", command: { name: "pane.rename", args: { pane: p.pane } } } })],
+      ["Close pane", "mods/workspace-chrome/x.svg", () => run("pane.close", { pane: p.pane })],
+    ];
   }
 
   paneRow(w, tab, r, x, here, t, main, n) {
@@ -1167,7 +1203,9 @@ export default class Spaces extends View {
       })
       .when(Boolean(lead), (el) => el.child(lead))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(this.hoverSpace === id ? t.accent : lit ? t.foreground : t.muted).child(p.zoomed ? `${name} Z` : name))
-      .when(this.hoverSpace === id, (el) => el.child(this.gear(p.pane, main ? "Tab menu" : "Pane menu", menu, t)))
+      .when(this.hoverSpace === id || this.openMenu === (main ? `tab:${tab.id}` : `pane:${p.pane}`), (el) => el.child(
+        this.gearPopover(main ? `tab:${tab.id}` : `pane:${p.pane}`, main ? "Tab menu" : "Pane menu", main ? this.tabMenuItems(tab) : this.paneMenuItems(p), t)
+      ))
       .when(r.subs.length > 0, (el) => el.child(foldControl(key, r.subs.map((s) => kidStatus(s.t, this.listed)), r.subs.length, open, (cx) => this.toggle(key, cx), t)));
     return shell(id, x, here, t)
       .child(row)
@@ -1205,7 +1243,9 @@ export default class Spaces extends View {
       })
       .when(Boolean(lead), (el) => el.child(lead))
       .child(div().flex_1().min_w(0).truncate().text_size(12.5).text_color(this.hoverSpace === id ? t.accent : lit ? t.foreground : t.muted).child(tab.zoomed ? `${item.name} Z` : item.name))
-      .when(this.hoverSpace === id, (el) => el.child(this.gear(tab.id, "Tab menu", () => this.tabMenu(w, tab), t)))
+      .when(this.hoverSpace === id || this.openMenu === `tab:${tab.id}`, (el) => el.child(
+        this.gearPopover(`tab:${tab.id}`, "Tab menu", this.tabMenuItems(tab), t)
+      ))
       .when(subs.length > 0, (el) => el.child(foldControl(key, subs.map((s) => kidStatus(s.t, this.listed)), subs.length, open, (cx) => this.toggle(key, cx), t)));
     return this.draggable(shell(id, x, here, t), w, tab, t)
       .child(row)
@@ -1438,15 +1478,43 @@ export default class Spaces extends View {
         .child(div().id("expand").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover))
           .on_hover((h, cx) => this.hoverIcon("expand", h, cx)).tooltip("Expand sidebar").on_click((_e, cx) => { this.hoverGear = null; cx.notify(); toggleSidebar(); }).child(svg("assets/panel-left-open.svg").size(15).text_color(this.hoverGear === "expand" ? t.foreground : t.dim)))))
       .when(collapsed, el => el.child(h_flex().h(31).flex_none().items_center().justify_center()
-        .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover))
-          .on_hover((h, cx) => this.hoverIcon("space-new", h, cx))
-          .tooltip(current ? "New session" : "Add project")
-          .on_click((_e, cx) => {
-            this.hoverGear = null;
-            cx.notify();
-            current ? this.sessionMenu(this.sessionTarget(current)) : this.machines.length ? openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 280, height: 260, props: { tab: "add-project" } }) : this.addProject(cx);
-          })
-          .child(svg(current ? "assets/plus.svg" : "assets/folder-plus-corner.svg").size(14).text_color(this.hoverGear === "space-new" ? t.foreground : t.dim)))))
+        .child(!current && this.machines.length
+          ? Popover.new("rail-add-project-pop")
+            .anchor("top_left")
+            .open(this.openMenu === "rail-add")
+            .on_open_change((open, cx) => { this.openMenu = open ? "rail-add" : (this.openMenu === "rail-add" ? null : this.openMenu); this.hoverGear = null; cx.notify(); })
+            .trigger(
+              div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover))
+                .on_hover((h, cx) => this.hoverIcon("space-new", h, cx))
+                .tooltip("Add project")
+                .child(svg("assets/folder-plus-corner.svg").size(14).text_color(this.hoverGear === "space-new" || this.openMenu === "rail-add" ? t.foreground : t.dim))
+            )
+            .content(this.popoverMenu("rail-add", [
+              ["Local folder", "assets/folder.svg", () => this.addProject(cx)],
+              ...[...this.machines].sort((a, b) => a.name.localeCompare(b.name)).map((m) => [
+                `Remote folder: ${m.name}`, "mods/workspace-chrome/server.svg",
+                () => openOverlay({
+                  mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 214,
+                  props: {
+                    title: `Add folder on ${m.name}`,
+                    field: "Folder path",
+                    value: "~",
+                    hint: "Path on the remote server (for example ~/my-app or /srv/api).",
+                    confirm: "Add",
+                    shared: { key: "projects.addRemote", command: "my-spaces.add-remote", extra: { machine: m.name } },
+                  },
+                }),
+              ]),
+            ], t))
+          : div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover))
+            .on_hover((h, cx) => this.hoverIcon("space-new", h, cx))
+            .tooltip(current ? "New session" : "Add project")
+            .on_click((_e, cx) => {
+              this.hoverGear = null;
+              cx.notify();
+              current ? this.sessionMenu(this.sessionTarget(current)) : this.addProject(cx);
+            })
+            .child(svg(current ? "assets/plus.svg" : "assets/folder-plus-corner.svg").size(14).text_color(this.hoverGear === "space-new" ? t.foreground : t.dim)))))
       .when(collapsed, el => el.child(railDivider(t)))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pt(collapsed ? 5 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         // A block above (another mod's) growing, or the window resizing, shrinks this list and can push the active space out.

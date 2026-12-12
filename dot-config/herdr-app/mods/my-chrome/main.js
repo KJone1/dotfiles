@@ -1,5 +1,5 @@
 import { View, div, svg } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, Popover } from "gpui-base";
 import { exec, theme, run, props, window, shared, setShared, updates, layout, settings, readTextFile, writeTextFile, openOverlay } from "herdr";
 
 const AWAKE_PID = "caffeinate.pid";
@@ -30,6 +30,7 @@ export default class WorkspaceChrome extends View {
   init(_props, cx) {
     this.awake = null;
     this.busy = false;
+    this.addOpen = false;
     const saved = Number(localStorage.getItem(AWAKE_PID));
     if (saved) this.verifyAwake(saved, cx);
     cx.timer.every(15000, (cx) => { if (this.awake) this.verifyAwake(this.awake, cx); });
@@ -90,6 +91,46 @@ export default class WorkspaceChrome extends View {
     })();
   }
 
+  addProjectControl(t) {
+    const list = [...(shared("machines.list") ?? [])].sort((a, b) => a.name.localeCompare(b.name));
+    if (!list.length) {
+      return this.button("add-project", (c) => svg("assets/folder-plus-corner.svg").size(15).text_color(c), (_e, cx) => {
+        this.hoverId = null;
+        cx.notify();
+        run("my-spaces.add");
+      }).tooltip("Add project");
+    }
+    const trigger = div().id("add-project").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover))
+      .on_hover((h, cx) => { if (h ? this.hoverId !== "add-project" : this.hoverId === "add-project") { this.hoverId = h ? "add-project" : null; cx.notify(); } })
+      .tooltip("Add project")
+      .child(svg("assets/folder-plus-corner.svg").size(15).text_color(this.hoverId === "add-project" || this.addOpen ? t.foreground : t.muted));
+    const itemRow = (id, icon, label, action) => h_flex().id(id).h(30).px(8).gap(9).rounded(6).items_center().cursor_pointer()
+      .text_color(t.foreground).hover(s => s.bg(t.hover))
+      .on_click((_e, cx) => { this.addOpen = false; cx.notify(); action(); })
+      .child(svg(icon).size(15).flex_none().text_color(t.muted))
+      .child(div().flex_1().min_w(0).truncate().child(label));
+    const menu = v_flex().id("add-project-menu").w(260).p(4).rounded(8).border_1().border_color(t.border).bg(t.popover).shadow_xl().text_size(13.5)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .child(itemRow("ap-local", "assets/folder.svg", "Local folder", () => run("my-spaces.add")))
+      .children(list.map((m) => itemRow(`ap-${m.name}`, "mods/workspace-chrome/server.svg", `Remote folder: ${m.name}`, () => openOverlay({
+        mod: "my-prompt", kind: "dialog", frame: "none", width: 420, height: 214,
+        props: {
+          title: `Add folder on ${m.name}`,
+          field: "Folder path",
+          value: "~",
+          hint: "Path on the remote server (for example ~/my-app or /srv/api).",
+          confirm: "Add",
+          shared: { key: "projects.addRemote", command: "my-spaces.add-remote", extra: { machine: m.name } },
+        },
+      }))));
+    return Popover.new("add-project-pop")
+      .anchor("top_left")
+      .open(this.addOpen)
+      .on_open_change((open, cx) => { this.addOpen = open; this.hoverId = null; cx.notify(); })
+      .trigger(trigger)
+      .content(menu);
+  }
+
   button(id, icon, action) {
     const t = theme();
     return div().id(id).size(26).flex_none().flex().items_center().justify_center().rounded(6).hover(s => s.bg(t.hover))
@@ -102,13 +143,7 @@ export default class WorkspaceChrome extends View {
     return h_flex().size_full().bg(t.canvas).pl(collapsed ? 6 : 14).pr(10).gap(4).items_center().text_size(13.5)
       .when(window()?.platform === "macos" && !window()?.fullscreen && !collapsed, el => el.pl(76))
       .when(!collapsed, el => el.child(div().flex_1()))
-      .when(!collapsed, el => el.child(this.button("add-project", (c) => svg("assets/folder-plus-corner.svg").size(15).text_color(c), (_e, cx) => {
-        this.hoverId = null;
-        cx.notify();
-        if ((shared("machines.list") ?? []).length) openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 280, height: 260, props: { tab: "add-project" } });
-        else run("my-spaces.add");
-      })
-        .tooltip("Add project")))
+      .when(!collapsed, el => el.child(this.addProjectControl(t)))
       .when(!collapsed, el => el.child(this.button("keep-awake", (c) => svg("assets/coffee.svg").size(15).text_color(this.awake ? (settings().dark ? t.ansi3 : t.accent) : c), (_e, cx) => this.toggleAwake(cx))
         .tooltip(this.awake ? "Keep awake: on" : "Keep awake")))
       .when(!collapsed, el => el.child(this.button("dark-mode", (c) => svg(settings().dark ? "assets/sun.svg" : "assets/moon.svg").size(15).text_color(c), () => this.toggleDark())
