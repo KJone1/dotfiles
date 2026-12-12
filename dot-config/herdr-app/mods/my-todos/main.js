@@ -300,6 +300,7 @@ export default class Todos extends View {
     if (narrow()) return div();
     const rows = [...this.items.filter((i) => !i.done), ...this.items.filter((i) => i.done)].map((i) => this.row(i, t));
     const empty = rows.length === 0 && !this.adding;
+    if (empty) this.content = null;
     const hidden = empty || (this.collapsed && !this.adding);
     if (hidden || this.px < MIN_H + GAP || this.content) cx.timer.after(0, () => this.fit(hidden ? null : this.content ?? 0));
     const grip = div().id("todo-resize").h(GAP).flex_none().flex().items_center().justify_center()
