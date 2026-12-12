@@ -948,26 +948,33 @@ export default class Pane extends View {
     return null;
   }
 
-  button(t, id, icon, command, args) {
-    return div()
+  pillGroup(t, id, items) {
+    const R = Math.min(6, frameRadius());
+    const box = h_flex()
       .id(id)
-      .p(3)
-      .rounded(4)
-      .text_color(t.dim)
-      .hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .on_click((_e, cx) => {
-        cx.stop_propagation();
-        run(command, args);
-      })
-      .child(svg(`mods/pane/${icon}.svg`).size(14));
+      .h(22)
+      .flex_none()
+      .items_center()
+      .rounded(R)
+      .border_1()
+      .border_color(t.border)
+      .bg(t.background)
+      .overflow_hidden();
+    items.forEach((el, i) => {
+      if (i > 0 && el === "|") box.child(div().w(1).h(12).flex_none().bg(t.border));
+      else if (el) box.child(el);
+    });
+    return box;
   }
 
-  iconAction(t, id, path, tip, onClick) {
-    return div()
+  pillSeg(t, id, path, tip, onClick, { color, px = 6 } = {}) {
+    return h_flex()
       .id(id)
-      .p(3)
-      .rounded(4)
-      .text_color(t.dim)
+      .h_full()
+      .px(px)
+      .items_center()
+      .justify_center()
+      .text_color(color ?? t.dim)
       .cursor_pointer()
       .tooltip(tip)
       .hover((s) => s.bg(t.hover).text_color(t.foreground))
@@ -976,7 +983,7 @@ export default class Pane extends View {
         cx.stop_propagation();
         onClick();
       })
-      .child(svg(path).size(14));
+      .child(svg(path).size(13));
   }
 
   render(cx) {
@@ -997,12 +1004,22 @@ export default class Pane extends View {
     const lead = st === "working"
       ? h_flex().w(14).flex_none().justify_center().child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900))
       : pic;
+    const paneItems = [
+      this.pillSeg(t, `ph-r-${pane}`, "mods/pane/split-right.svg", "Split right", () => run("pane.split", { direction: "right", pane })),
+      this.pillSeg(t, `ph-d-${pane}`, "mods/pane/split-down.svg", "Split down", () => run("pane.split", { direction: "down", pane })),
+      ...((tab?.panes ?? 0) > 1 || p.zoomed
+        ? [this.pillSeg(t, `ph-z-${pane}`, `mods/pane/${p.zoomed ? "unzoom" : "zoom"}.svg`, p.zoomed ? "Unzoom" : "Zoom", () => run("pane.zoom", { pane }))]
+        : []),
+      "|",
+      this.pillSeg(t, `ph-x-${pane}`, "mods/pane/close.svg", "Close pane", () => run("pane.close", { pane })),
+    ];
     return h_flex()
       .id(`pane-head-${pane}`)
       .size_full()
       .px(10)
-      .gap(8)
+      .gap(6)
       .items_center()
+      .bg(t.chrome)
       .when(bottom, el => el.border_t(1))
       .when(!bottom, el => el.border_b(1))
       .border_color(t.border)
@@ -1017,28 +1034,29 @@ export default class Pane extends View {
         })
         .child(name))
       .when(Boolean(sub), (el) => el.child(div().flex_none().truncate().max_w(160).text_color(t.dim).child(`\u00b7 ${sub}`)))
-      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(folder(p.cwd)))
+      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(folder(p.cwd)))
       .when(Boolean(p.terminal && this.scriptProject), (el) =>
         el.child(scriptControl(t, this.scriptProject, { pane, tab: p.tab, space: space?.id ?? null }, {
           open: this.scriptOpen,
           onOpenChange: (open, c) => { this.scriptOpen = open; c.notify(); },
         }, cx))
       )
-      .when(Boolean(p.terminal), (el) => el
-        .child(this.iconAction(t, `ph-ft-${pane}`, "assets/folder.svg", "Files", () => {
-          run("pane.focus", { pane });
-          openOverlay({ mod: "filetree", kind: "dialog", width: 0.55, height: 0.8 });
-        }))
-        .child(this.iconAction(t, `ph-md-${pane}`, "assets/git-compare-thin.svg", "Git Diff", () => {
-          run("pane.focus", { pane });
-          run("mod.open", { name: "floating-diff" });
-        })))
+      .when(Boolean(p.terminal), (el) => el.child(
+        this.pillGroup(t, `ph-tools-${pane}`, [
+          this.pillSeg(t, `ph-ft-${pane}`, "assets/folder.svg", "Files", () => {
+            run("pane.focus", { pane });
+            openOverlay({ mod: "filetree", kind: "dialog", width: 0.55, height: 0.8 });
+          }, { color: t.muted, px: 7 }),
+          "|",
+          this.pillSeg(t, `ph-md-${pane}`, "assets/git-compare-thin.svg", "Git Diff", () => {
+            run("pane.focus", { pane });
+            run("mod.open", { name: "floating-diff" });
+          }, { color: t.muted, px: 7 }),
+        ])
+      ))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
-      .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
-      .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
       .when(Boolean(p.terminal && isGeminiPane(p)), (el) => el.child(this.renderUsageControl(t, pane, cx)))
-      .when((tab?.panes ?? 0) > 1 || p.zoomed, (el) => el.child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane })))
-      .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane }));
+      .child(this.pillGroup(t, `ph-win-${pane}`, paneItems));
   }
 }

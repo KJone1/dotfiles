@@ -94,7 +94,7 @@
                           "mod": "my-pane"
                         },
                         "reveal": "always",
-                        "height": 30,
+                        "height": 34,
                         "position": "top"
                       },
                       "background": "background",
@@ -104,7 +104,7 @@
                       },
                       "focus": {
                         "width": 1,
-                        "color": "accent"
+                        "color": "input"
                       },
                       "radius": 10,
                       "gap": 8,
