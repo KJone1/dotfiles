@@ -165,8 +165,6 @@ const ago = (seconds) => {
   return `${Math.floor(m / 1440)}d`;
 };
 
-const folderName = (path) => path.split("/").filter(Boolean).pop() ?? path;
-
 export default class ClaudeHistory extends View {
   init(_props, cx) {
     this.name = props()?.name ?? "";
@@ -244,7 +242,7 @@ export default class ClaudeHistory extends View {
               .child(
                 h_flex().gap(6).items_center().text_size(11).text_color(t.dim)
                   .child(div().px(5).rounded(4).flex_none().bg(t.raised).text_size(10).text_color(r.origin === "CLI" ? t.ansi2 : r.origin === "Gemini" ? t.ansi3 : t.ansi4).child(r.origin))
-                  .child(div().flex_1().truncate().child(`${this.name || folderName(r.cwd)} | ${r.id}`))
+                  .child(div().flex_1().truncate().child(r.id))
                   .child(div().child(ago(r.mtime)))))));
   }
 }
