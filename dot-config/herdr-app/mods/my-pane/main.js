@@ -5,8 +5,71 @@
 // this pane. Props from the app: { pane, terminal }. Click: focus the pane.
 
 import { View, div, svg, image } from "gpui-kit";
-import { h_flex, v_flex } from "gpui-base";
+import { h_flex, v_flex, Popover } from "gpui-base";
 import { panes, props, run, theme, home, layout, spaces, openOverlay, closeOverlay, shared, setShared, checking, window, readTextFile, exec, notify } from "herdr";
+
+const USAGE_CACHE_KEY = "my-usage.cache";
+const USAGE_FETCH_KEY = "my-usage.fetching";
+const USAGE_TTL = 120000;
+
+function isGeminiPane(p) {
+  const key = String(p?.program?.key ?? "").toLowerCase();
+  return key === "antigravity" || key === "orchestrator";
+}
+
+function formatAgo(ts) {
+  if (!ts) return "";
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (sec < 60) return "just now";
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h ago`;
+  return `${Math.floor(hr / 24)}d ago`;
+}
+
+function formatReset(iso) {
+  if (!iso) return "";
+  const target = Date.parse(iso);
+  if (!Number.isFinite(target)) return "";
+  const diffMin = Math.floor((target - Date.now()) / 60000);
+  if (diffMin <= 0) return "resets soon";
+  const days = Math.floor(diffMin / 1440);
+  const hours = Math.floor((diffMin % 1440) / 60);
+  const mins = diffMin % 60;
+  if (days > 0) return hours > 0 ? `in ${days}d ${hours}h` : `in ${days}d`;
+  if (hours > 0) return mins > 0 ? `in ${hours}h ${mins}m` : `in ${hours}h`;
+  return `in ${mins}m`;
+}
+
+function windowLabel(w) {
+  if (w === "weekly") return "Weekly";
+  if (w === "5h") return "5h limit";
+  return w || "";
+}
+
+function windowRank(w) {
+  if (w === "5h") return 0;
+  if (w === "weekly") return 1;
+  return 2;
+}
+
+function geminiGroups(groups) {
+  return (groups ?? [])
+    .filter((g) => /gemini/i.test(g?.name ?? ""))
+    .map((g) => ({ ...g, name: g.name === "Gemini Models" ? "Gemini" : g.name }));
+}
+
+function readUsageCache() {
+  let cached = shared(USAGE_CACHE_KEY);
+  if (!cached) {
+    try { cached = JSON.parse(localStorage.getItem(USAGE_CACHE_KEY) ?? "null"); } catch { cached = null; }
+    if (cached) setShared(USAGE_CACHE_KEY, cached);
+  }
+  const groups = Array.isArray(cached?.groups) ? geminiGroups(cached.groups) : null;
+  const fetchedAt = typeof cached?.fetchedAt === "number" ? cached.fetchedAt : null;
+  return { groups, fetchedAt, error: cached?.error ?? null };
+}
 
 // Match the first visible tab frame, including the active child of a stack.
 function paneFrame(node) {
@@ -433,67 +496,8 @@ function openScriptFile(path, label, on) {
     .catch((e) => notify({ title: `Could not open ${label} in Zed`, body: String(e?.message ?? e), level: "error", timeout: 3000 }));
 }
 
-function openScriptMenu(project, target) {
-  const recent = recentItems(project);
-  const rows = recent.length + project.items.length;
-  const sections = project.sources.length + (recent.length ? 1 : 0);
-  const listHeight = Math.min(360, rows * 30 + sections * 25);
-  const footerHeight = project.sources.length * 28;
-  const height = Math.min(500, 12 + 28 + listHeight + 9 + footerHeight + 6);
-  openOverlay({
-    mod: SCRIPT_MOD,
-    kind: "popup",
-    frame: "none",
-    width: 340,
-    height,
-    at: "pointer",
-    props: { scriptPopup: { project, target } },
-  });
-}
-
-function scriptControl(t, project, target, { height = 22 } = {}) {
-  const item = selectedItem(project);
-  const R = Math.min(5, frameRadius());
-  const pid = target?.pane ?? "pane";
-  const stop = (_e, cx) => cx.stop_propagation();
-  const half = (id) => h_flex().id(id).h_full().gap(5).items_center().cursor_pointer().hover((st) => st.bg(t.hover)).on_mouse_down("left", stop);
-  return h_flex()
-    .id(`rs-ctl-${pid}`)
-    .h(height)
-    .flex_none()
-    .items_center()
-    .rounded(R)
-    .border_1()
-    .border_color(t.border)
-    .bg(t.background)
-    .overflow_hidden()
-    .text_size(11.5)
-    .child(
-      half(`rs-pick-${pid}`)
-        .pl(6)
-        .pr(5)
-        .max_w(170)
-        .tooltip(`${project.name} - choose a script`)
-        .on_click((_e, cx) => { cx.stop_propagation(); openScriptMenu(project, target); })
-        .child(svg(item.icon).size(12).flex_none().text_color(t[item.color] ?? t.foreground))
-        .child(div().min_w(0).truncate().text_color(t.foreground).child(item.name))
-        .child(svg("assets/chevron-down.svg").size(11).flex_none().text_color(t.dim))
-    )
-    .child(div().w(1).h(12).flex_none().bg(t.border))
-    .child(
-      half(`rs-go-${pid}`)
-        .px(6)
-        .tooltip(`Run ${item.argv.join(" ")} in a new tab`)
-        .on_click((_e, cx) => { cx.stop_propagation(); runScript(project, item, cx, target); })
-        .child(svg("assets/play.svg").size(11).text_color(t.ansi2))
-    );
-}
-
-function renderScriptPopup(popup, overlayId) {
-  const t = theme();
+function renderScriptMenuContent(t, p, target, close, cx) {
   const R = frameRadius();
-  const { project: p, target } = popup;
-  const close = () => closeOverlay(overlayId);
   const chosen = selectedItem(p).id;
   const recent = recentItems(p);
   const rows = recent.length + p.items.length;
@@ -560,13 +564,15 @@ function renderScriptPopup(popup, overlayId) {
 
   return v_flex()
     .id("rs-menu")
-    .size_full()
+    .w(340)
     .p(5)
     .rounded(8)
     .border_1()
     .border_color(t.border)
     .bg(t.popover ?? t.surface)
+    .shadow_xl()
     .text_color(t.foreground)
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
     .child(
       h_flex()
         .h(26)
@@ -577,7 +583,6 @@ function renderScriptPopup(popup, overlayId) {
         .child(div().flex_1().min_w(0).truncate().text_size(12).font_medium().child(p.name))
         .child(div().flex_none().text_size(11).text_color(t.dim).child(headerRight))
     )
-    // Popup sizes to content, so the scroll list needs an explicit height.
     .child(
       v_flex()
         .id("rs-scroll")
@@ -613,6 +618,66 @@ function renderScriptPopup(popup, overlayId) {
     );
 }
 
+function scriptControl(t, project, target, { height = 22, open = false, onOpenChange } = {}, cx) {
+  const item = selectedItem(project);
+  const R = Math.min(5, frameRadius());
+  const pid = target?.pane ?? "pane";
+  const stop = (_e, cx) => cx.stop_propagation();
+  const picker = h_flex()
+    .id(`rs-pick-${pid}`)
+    .h_full()
+    .gap(5)
+    .items_center()
+    .cursor_pointer()
+    .hover((st) => st.bg(t.hover))
+    .pl(6)
+    .pr(5)
+    .max_w(170)
+    .tooltip(`${project.name} - choose a script`)
+    .child(svg(item.icon).size(12).flex_none().text_color(t[item.color] ?? t.foreground))
+    .child(div().min_w(0).truncate().text_color(t.foreground).child(item.name))
+    .child(svg("assets/chevron-down.svg").size(11).flex_none().text_color(t.dim));
+  const menu = renderScriptMenuContent(t, project, target, () => onOpenChange?.(false, cx), cx);
+  return h_flex()
+    .id(`rs-ctl-${pid}`)
+    .h(height)
+    .flex_none()
+    .items_center()
+    .rounded(R)
+    .border_1()
+    .border_color(open ? t.accent : t.border)
+    .bg(t.background)
+    .overflow_hidden()
+    .text_size(11.5)
+    .child(
+      Popover.new(`rs-pop-${pid}`)
+        .anchor("top_right")
+        .open(open)
+        .on_open_change((next, c) => onOpenChange?.(next, c))
+        .trigger(picker)
+        .content(menu)
+    )
+    .child(div().w(1).h(12).flex_none().bg(t.border))
+    .child(
+      h_flex()
+        .id(`rs-go-${pid}`)
+        .h_full()
+        .gap(5)
+        .items_center()
+        .cursor_pointer()
+        .hover((st) => st.bg(t.hover))
+        .on_mouse_down("left", stop)
+        .px(6)
+        .tooltip(`Run ${item.argv.join(" ")} in a new tab`)
+        .on_click((_e, cx) => { cx.stop_propagation(); runScript(project, item, cx, target); })
+        .child(svg("assets/play.svg").size(11).text_color(t.ansi2))
+    );
+}
+
+function renderScriptPopup(popup, overlayId) {
+  return renderScriptMenuContent(theme(), popup.project, popup.target, () => closeOverlay(overlayId));
+}
+
 export default class Pane extends View {
   init(_props, cx) {
     this.hovered = false;
@@ -620,12 +685,221 @@ export default class Pane extends View {
     this.scriptKey = null;
     this.scriptDetecting = false;
     this.scriptPending = false;
+    this.scriptOpen = false;
+    this.usageOpen = false;
+    this.usageStarted = false;
     if (checking() || props()?.scriptPopup) return;
     cx.timer.every(15000, (cx) => {
       if (window()?.visible === false) return;
       const p = this.me();
       if (p?.terminal) this.detectScripts(cx, p, true);
+      if (isGeminiPane(p)) {
+        const { fetchedAt } = readUsageCache();
+        if (!fetchedAt || Date.now() - fetchedAt >= USAGE_TTL) this.refreshUsage(cx);
+        else cx.notify();
+      }
     });
+  }
+
+  refreshUsage(cx, force = false) {
+    const started = shared(USAGE_FETCH_KEY);
+    if (!force && typeof started === "number" && Date.now() - started < 15000) return;
+    setShared(USAGE_FETCH_KEY, Date.now());
+    cx.notify();
+    cx.spawn(async (cx) => {
+      const prev = readUsageCache();
+      let next = prev;
+      try {
+        const r = await exec("agy", ["usage", "--json"], { cwd: "/tmp" });
+        if (r.code !== 0) {
+          next = { ...prev, error: r.stderr?.trim() || r.stdout?.trim() || `agy exited with code ${r.code}` };
+        } else {
+          const parsed = JSON.parse(r.stdout);
+          const raw = parsed?.command?.data?.groups;
+          if (parsed?.status !== "SUCCESS" || !Array.isArray(raw)) {
+            next = { ...prev, error: "Unexpected usage output" };
+          } else {
+            next = { groups: geminiGroups(raw), fetchedAt: Date.now(), error: null };
+            try { localStorage.setItem(USAGE_CACHE_KEY, JSON.stringify(next)); } catch {}
+          }
+        }
+      } catch (e) {
+        next = { ...prev, error: e?.message ? String(e.message) : "Failed to load usage" };
+      }
+      setShared(USAGE_CACHE_KEY, next);
+      setShared(USAGE_FETCH_KEY, null);
+      cx.notify();
+    });
+  }
+
+  renderUsageTile(b, t) {
+    const raw = Number(b?.remaining_fraction ?? 0);
+    const frac = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw)) : 0;
+    const pct = Math.round(frac * 100);
+    const color = frac >= 0.5 ? t.ansi2 : frac >= 0.2 ? t.ansi3 : t.ansi1;
+    const reset = formatReset(b?.reset_time);
+    return v_flex()
+      .flex_1()
+      .min_w(0)
+      .p(10)
+      .gap(6)
+      .rounded(8)
+      .border_1()
+      .border_color(t.border)
+      .bg(t.surface ?? t.background)
+      .child(div().text_size(11).font_semibold().text_color(t.dim).truncate().child(windowLabel(b?.window)))
+      .child(div().text_size(21).font_semibold().text_color(color).child(`${pct}%`))
+      .child(
+        div()
+          .w_full()
+          .h(5)
+          .rounded_full()
+          .bg(t.border)
+          .overflow_hidden()
+          .when(pct > 0, el => el.child(div().h_full().w(`${pct}%`).rounded_full().bg(color))),
+      )
+      .child(div().text_size(10.5).text_color(t.dim).truncate().child(reset || " "));
+  }
+
+  renderUsageBody(t, usage, loading) {
+    if (loading && !usage.groups) {
+      return h_flex()
+        .h(92)
+        .items_center()
+        .justify_center()
+        .gap(8)
+        .child(svg("mods/workspace-chrome/spinner.svg").size(14).flex_none().text_color(t.working).spin(900))
+        .child(div().text_size(12).text_color(t.dim).child("Loading usage..."));
+    }
+    if (usage.error && !usage.groups) {
+      return h_flex()
+        .h(92)
+        .items_center()
+        .justify_center()
+        .px(6)
+        .child(div().w_full().text_size(12).text_color(t.ansi1).child(usage.error));
+    }
+    if (!usage.groups || usage.groups.length === 0) {
+      return h_flex()
+        .h(92)
+        .items_center()
+        .justify_center()
+        .child(div().text_size(12).text_color(t.dim).child("No usage data"));
+    }
+    return v_flex()
+      .gap(8)
+      .when(Boolean(usage.error), el => el.child(div().text_size(11).text_color(t.ansi1).truncate().child(usage.error)))
+      .children(
+        usage.groups.map((g) => {
+          const buckets = [...(Array.isArray(g?.buckets) ? g.buckets : [])].sort((a, b) => windowRank(a?.window) - windowRank(b?.window));
+          return h_flex().gap(8).items_stretch().children(buckets.map((b) => this.renderUsageTile(b, t)));
+        }),
+      );
+  }
+
+  renderUsageControl(t, pane, cx) {
+    const usage = readUsageCache();
+    const loading = Boolean(shared(USAGE_FETCH_KEY));
+    if (!checking() && !this.usageStarted) {
+      this.usageStarted = true;
+      if (!usage.fetchedAt || Date.now() - usage.fetchedAt >= USAGE_TTL) this.refreshUsage(cx);
+    }
+    const buckets = usage.groups?.[0]?.buckets ?? [];
+    const fiveH = buckets.find((b) => b?.window === "5h") ?? buckets[0];
+    const hasPct = fiveH && Number.isFinite(Number(fiveH.remaining_fraction));
+    const frac = hasPct ? Math.max(0, Math.min(1, Number(fiveH.remaining_fraction))) : null;
+    const pct = frac !== null ? Math.round(frac * 100) : null;
+    const pctColor = frac === null ? t.dim : frac >= 0.5 ? t.ansi2 : frac >= 0.2 ? t.ansi3 : t.ansi1;
+    const ago = formatAgo(usage.fetchedAt);
+    const R = Math.min(5, frameRadius());
+
+    const pill = h_flex()
+      .id(`ph-usage-${pane}`)
+      .h(22)
+      .flex_none()
+      .px(7)
+      .gap(5)
+      .items_center()
+      .rounded(R)
+      .border_1()
+      .border_color(this.usageOpen ? t.accent : t.border)
+      .bg(t.background)
+      .cursor_pointer()
+      .hover((s) => s.bg(t.hover))
+      .tooltip("Gemini usage")
+      .child(svg("assets/antigravity.svg").size(12).flex_none().text_color(t.muted))
+      .child(
+        pct !== null
+          ? div().text_size(11).font_semibold().text_color(pctColor).child(`${pct}%`)
+          : loading
+            ? svg("mods/workspace-chrome/spinner.svg").size(11).flex_none().text_color(t.working).spin(900)
+            : div().text_size(11).text_color(t.dim).child("--"),
+      );
+
+    const card = v_flex()
+      .id(`ph-usage-pop-${pane}`)
+      .w(316)
+      .p(12)
+      .gap(10)
+      .rounded(10)
+      .border_1()
+      .border_color(t.border)
+      .bg(t.popover)
+      .shadow_xl()
+      .text_color(t.foreground)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .child(
+        h_flex()
+          .h(22)
+          .flex_none()
+          .items_center()
+          .justify_between()
+          .gap(8)
+          .child(
+            h_flex()
+              .items_center()
+              .gap(7)
+              .min_w(0)
+              .child(svg("assets/antigravity.svg").size(13).flex_none().text_color(t.muted))
+              .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Gemini"))
+              .when(Boolean(ago), el => el.child(div().text_size(11).text_color(t.dim).child(ago))),
+          )
+          .child(
+            div()
+              .id(`ph-usage-ref-${pane}`)
+              .size(24)
+              .flex_none()
+              .flex()
+              .items_center()
+              .justify_center()
+              .rounded(6)
+              .cursor_pointer()
+              .hover((s) => s.bg(t.hover))
+              .tooltip("Refresh")
+              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+              .on_click((_e, cx) => { cx.stop_propagation(); this.refreshUsage(cx, true); })
+              .child(
+                loading
+                  ? svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)
+                  : svg("assets/refresh.svg").size(13).flex_none().text_color(t.muted),
+              ),
+          ),
+      )
+      .child(this.renderUsageBody(t, usage, loading));
+
+    return Popover.new(`usage-pop-${pane}`)
+      .anchor("top_right")
+      .open(this.usageOpen)
+      .on_open_change((open, cx) => {
+        this.usageOpen = open;
+        if (open) {
+          const { fetchedAt } = readUsageCache();
+          if (!fetchedAt || Date.now() - fetchedAt >= USAGE_TTL) this.refreshUsage(cx);
+        }
+        cx.notify();
+      })
+      .trigger(pill)
+      .content(card);
   }
 
   me() {
@@ -745,7 +1019,10 @@ export default class Pane extends View {
       .when(Boolean(sub), (el) => el.child(div().flex_none().truncate().max_w(160).text_color(t.dim).child(`\u00b7 ${sub}`)))
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(folder(p.cwd)))
       .when(Boolean(p.terminal && this.scriptProject), (el) =>
-        el.child(scriptControl(t, this.scriptProject, { pane, tab: p.tab, space: space?.id ?? null }))
+        el.child(scriptControl(t, this.scriptProject, { pane, tab: p.tab, space: space?.id ?? null }, {
+          open: this.scriptOpen,
+          onOpenChange: (open, c) => { this.scriptOpen = open; c.notify(); },
+        }, cx))
       )
       .when(Boolean(p.terminal), (el) => el
         .child(this.iconAction(t, `ph-ft-${pane}`, "assets/folder.svg", "Files", () => {
@@ -761,6 +1038,7 @@ export default class Pane extends View {
       .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
       .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
       .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
+      .when(Boolean(p.terminal && isGeminiPane(p)), (el) => el.child(this.renderUsageControl(t, pane, cx)))
       .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane }));
   }
 }
