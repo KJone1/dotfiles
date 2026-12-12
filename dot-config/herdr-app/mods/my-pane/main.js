@@ -1037,8 +1037,8 @@ export default class Pane extends View {
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
       .child(this.button(t, `ph-r-${pane}`, "split-right", "pane.split", { direction: "right", pane }))
       .child(this.button(t, `ph-d-${pane}`, "split-down", "pane.split", { direction: "down", pane }))
-      .child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane }))
       .when(Boolean(p.terminal && isGeminiPane(p)), (el) => el.child(this.renderUsageControl(t, pane, cx)))
+      .when((tab?.panes ?? 0) > 1 || p.zoomed, (el) => el.child(this.button(t, `ph-z-${pane}`, p.zoomed ? "unzoom" : "zoom", "pane.zoom", { pane })))
       .child(this.button(t, `ph-x-${pane}`, "close", "pane.close", { pane }));
   }
 }
