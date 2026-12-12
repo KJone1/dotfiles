@@ -68,10 +68,12 @@ async function customTitles(paths) {
 const originOf = (entrypoint, hasDesktopRecord) =>
   entrypoint === "cli" ? "CLI" : entrypoint === "claude-desktop" ? "Desktop" : hasDesktopRecord ? "Desktop" : "CLI";
 
-async function sessions(folders) {
+async function claudeSessions(folders) {
+  const historyPath = `${home()}/.claude/history.jsonl`;
   const root = `${home()}/.claude/projects`;
-  const args = ["-n", "-c", "--argjson", "folders", JSON.stringify(folders), "--arg", "home", home(), BY_SESSION, `${home()}/.claude/history.jsonl`];
-  const [r, dirs, titles] = await Promise.all([exec("jq", args), fs.readdir(root), desktopTitles()]);
+  if (!(await fs.exists(historyPath))) return [];
+  const args = ["-n", "-c", "--argjson", "folders", JSON.stringify(folders), "--arg", "home", home(), BY_SESSION, historyPath];
+  const [r, dirs, titles] = await Promise.all([exec("jq", args), list(root), desktopTitles()]);
   if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop());
   const files = await Promise.all(dirs.map((d) => list(`${root}/${d}`)));
   const paths = new Map();
@@ -81,9 +83,78 @@ async function sessions(folders) {
   const [entry, named] = await Promise.all([entrypoints(transcripts), customTitles(transcripts)]);
   return rows.map((s) => ({
     ...s,
+    agent: "claude",
     title: named.get(paths.get(s.id)) || titles[s.id] || s.title,
     origin: originOf(entry.get(paths.get(s.id)), s.id in titles),
   }));
+}
+
+function parseWorkspaces(raw) {
+  try {
+    const items = JSON.parse(raw || "[]");
+    return (Array.isArray(items) ? items : [])
+      .filter((u) => typeof u === "string" && u.startsWith("file://"))
+      .map((u) => {
+        const p = u.slice(7);
+        try { return decodeURIComponent(p).replace(/\/+$/, ""); } catch { return p.replace(/\/+$/, ""); }
+      })
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function insideFolders(path, folders, homeDir) {
+  if (!path) return false;
+  if (folders.length === 0) return true;
+  return folders.some((f) => path === f || (f !== homeDir && path.startsWith(`${f}/`)));
+}
+
+const GEMINI_SQL = `
+  SELECT conversation_id AS id, title, preview, workspace_uris, unixepoch(last_modified_time) AS mtime
+  FROM conversation_summaries
+  WHERE parent_conversation_id = ''
+  ORDER BY last_modified_time DESC
+  LIMIT 500;
+`;
+
+async function geminiSessions(folders) {
+  const dbPath = `${home()}/.gemini/antigravity-cli/conversation_summaries.db`;
+  if (!(await fs.exists(dbPath))) return [];
+  const r = await exec("sqlite3", ["-json", dbPath, GEMINI_SQL]);
+  if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || "sqlite3 failed");
+  const raw = JSON.parse(r.stdout || "[]");
+  const homeDir = home();
+  const out = [];
+  for (const row of raw) {
+    const workspaces = parseWorkspaces(row.workspace_uris);
+    const match = workspaces.find((w) => insideFolders(w, folders, homeDir));
+    if (folders.length > 0 && !match) continue;
+    const label = String(row.title || row.preview || row.id).replace(/\s+/g, " ").trim().slice(0, 120);
+    out.push({
+      id: row.id,
+      cwd: match || workspaces[0] || folders[0] || homeDir,
+      title: label || row.id,
+      mtime: Number(row.mtime) || 0,
+      origin: "Gemini",
+      agent: "antigravity",
+    });
+    if (out.length >= LIMIT) break;
+  }
+  return out;
+}
+
+async function sessions(folders) {
+  const [claudeRes, geminiRes] = await Promise.allSettled([claudeSessions(folders), geminiSessions(folders)]);
+  const rows = [
+    ...(claudeRes.status === "fulfilled" ? claudeRes.value : []),
+    ...(geminiRes.status === "fulfilled" ? geminiRes.value : []),
+  ];
+  if (rows.length === 0) {
+    const failed = [claudeRes, geminiRes].find((r) => r.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+  return rows.sort((a, b) => b.mtime - a.mtime).slice(0, LIMIT);
 }
 
 const ago = (seconds) => {
@@ -136,11 +207,13 @@ export default class ClaudeHistory extends View {
   resume(row, cx) {
     cx.spawn(async () => {
       const agents = await knownAgents();
-      const claude = agents.find((a) => a.key === "claude");
+      const key = row.agent === "antigravity" ? "antigravity" : "claude";
+      const found = agents.find((a) => a.key === key);
+      const fallback = key === "antigravity" ? ["agy"] : ["claude"];
       run("tab.new", {
         name: row.title.slice(0, 24),
         folder: row.cwd,
-        argv: [...(claude?.run ?? ["claude"]), "--resume", row.id],
+        argv: [...(found?.run ?? fallback), "--resume", row.id],
       });
       this.close();
     });
@@ -161,16 +234,16 @@ export default class ClaudeHistory extends View {
         h_flex().h(30).px(8).items_center().rounded(6).bg(t.surface).border(1).border_color(t.border)
           .child(Input.new(this.input).flex_1().h_full().text_size(12).text_color(t.foreground)))
       .child(
-        v_flex().id("claude-history-list").flex_1().gap(2).overflow_y_scrollbar()
+        v_flex().id("claude-history-list").flex_1().pr(12).gap(2).overflow_y_scrollbar()
           .when(note !== null, (el) => el.child(div().px(8).py(6).text_color(t.dim).child(note)))
           .children(rows.map((r) =>
-            v_flex().id(`ch-${r.id}`).px(8).py(6).gap(2).rounded(6).cursor_pointer()
+            v_flex().id(`ch-${r.agent}-${r.id}`).px(8).py(6).gap(2).rounded(6).cursor_pointer()
               .hover((s) => s.bg(t.hover))
               .on_click((_e, cx) => this.resume(r, cx))
               .child(div().truncate().text_color(t.foreground).child(r.title))
               .child(
                 h_flex().gap(6).items_center().text_size(11).text_color(t.dim)
-                  .child(div().px(5).rounded(4).flex_none().bg(t.raised).text_size(10).text_color(r.origin === "CLI" ? t.ansi2 : t.ansi4).child(r.origin))
+                  .child(div().px(5).rounded(4).flex_none().bg(t.raised).text_size(10).text_color(r.origin === "CLI" ? t.ansi2 : r.origin === "Gemini" ? t.ansi3 : t.ansi4).child(r.origin))
                   .child(div().flex_1().truncate().child(`${this.name || folderName(r.cwd)} | ${r.id}`))
                   .child(div().child(ago(r.mtime)))))));
   }
