@@ -110,7 +110,6 @@ const kidStatus = (k, listed) => {
   const s = listed.get(k.address) ?? k.status;
   return s === "error" ? "blocked" : s === "done" ? "idle" : s;
 };
-const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 
 function leadPanes(all) {
   const leads = new Map();
@@ -122,22 +121,9 @@ function leadPanes(all) {
   return leads;
 }
 
-function liveTitle(lead) {
-  if (!lead?.program?.agent) return null;
-  const prog = lead.program.name;
-  const live = clean(lead.title);
-  const path = /^[~/]|^[A-Za-z]:\\/.test((lead.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-  const telling = live && live !== lead.terminal && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== lead.program.key;
-  return telling ? live : null;
-}
+const label = (tab, lead) => (tab.named ? tab.name : lead?.program?.name ?? "Terminal");
 
-function label(tab, lead) {
-  const prog = lead?.program?.name;
-  const base = tab.named ? tab.name : prog ?? "Terminal";
-  return ((tab.name === prog || !tab.named) && liveTitle(lead)) || base;
-}
-
-const paneLabel = (pane, tab, n) => pane.name || (tab.named ? `${tab.name} ${n}` : liveTitle(pane) || pane.program?.name || "Terminal");
+const paneLabel = (pane, tab, n) => pane.name || (tab.named ? `${tab.name} ${n}` : pane.program?.name || "Terminal");
 
 function programIcon(p, size, color) {
   if (!p?.icon) return null;
