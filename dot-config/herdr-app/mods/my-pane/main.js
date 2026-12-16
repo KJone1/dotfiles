@@ -8,13 +8,16 @@ import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Popover } from "gpui-base";
 import { panes, props, run, theme, home, layout, spaces, openOverlay, closeOverlay, shared, setShared, checking, window, readTextFile, exec, notify } from "herdr";
 
-const USAGE_CACHE_KEY = "my-usage.cache";
-const USAGE_FETCH_KEY = "my-usage.fetching";
-const USAGE_TTL = 120000;
+const USAGE_PROVIDERS = {
+  gemini: { name: "Gemini", icon: "assets/antigravity.svg", cacheKey: "my-usage.cache", fetchKey: "my-usage.fetching", ttl: 120000 },
+  claude: { name: "Claude", icon: "assets/claude-code.svg", cacheKey: "my-usage.claude.cache", fetchKey: "my-usage.claude.fetching", ttl: 0 },
+};
 
-function isGeminiPane(p) {
+function usageKind(p) {
   const key = String(p?.program?.key ?? "").toLowerCase();
-  return key === "antigravity" || key === "orchestrator";
+  if (key === "antigravity" || key === "orchestrator") return "gemini";
+  if (key === "claude") return "claude";
+  return null;
 }
 
 function formatAgo(ts) {
@@ -60,13 +63,46 @@ function geminiGroups(groups) {
     .map((g) => ({ ...g, name: g.name === "Gemini Models" ? "Gemini" : g.name }));
 }
 
-function readUsageCache() {
-  let cached = shared(USAGE_CACHE_KEY);
+function claudeGroups(data) {
+  const now = Date.now();
+  const buckets = [["five_hour", "5h"], ["seven_day", "weekly"]]
+    .filter(([key]) => Number.isFinite(Number(data?.[key]?.used_percentage)))
+    .map(([key, window]) => {
+      const resetMs = Number(data[key].resets_at) * 1000;
+      const expired = Number.isFinite(resetMs) && resetMs <= now;
+      return {
+        window,
+        remaining_fraction: expired ? 1 : 1 - Number(data[key].used_percentage) / 100,
+        reset_time: Number.isFinite(resetMs) && !expired ? new Date(resetMs).toISOString() : null,
+      };
+    });
+  return buckets.length ? [{ name: "Claude", buckets }] : [];
+}
+
+async function loadGeminiUsage() {
+  const r = await exec("agy", ["usage", "--json"], { cwd: "/tmp" });
+  if (r.code !== 0) throw new Error(r.stderr?.trim() || r.stdout?.trim() || `agy exited with code ${r.code}`);
+  const parsed = JSON.parse(r.stdout);
+  const raw = parsed?.command?.data?.groups;
+  if (parsed?.status !== "SUCCESS" || !Array.isArray(raw)) throw new Error("Unexpected usage output");
+  return { groups: geminiGroups(raw), fetchedAt: Date.now() };
+}
+
+async function loadClaudeUsage() {
+  const text = await readTextFile(`${home()}/.claude/usage-cache.json`).catch(() => null);
+  if (text === null) throw new Error("No usage yet: send a message in a Claude session");
+  const data = JSON.parse(text);
+  return { groups: claudeGroups(data), fetchedAt: Number(data?.fetchedAt) || null };
+}
+
+function readUsageCache(kind) {
+  const { cacheKey } = USAGE_PROVIDERS[kind];
+  let cached = shared(cacheKey);
   if (!cached) {
-    try { cached = JSON.parse(localStorage.getItem(USAGE_CACHE_KEY) ?? "null"); } catch { cached = null; }
-    if (cached) setShared(USAGE_CACHE_KEY, cached);
+    try { cached = JSON.parse(localStorage.getItem(cacheKey) ?? "null"); } catch { cached = null; }
+    if (cached) setShared(cacheKey, cached);
   }
-  const groups = Array.isArray(cached?.groups) ? geminiGroups(cached.groups) : null;
+  const groups = Array.isArray(cached?.groups) ? (kind === "gemini" ? geminiGroups(cached.groups) : cached.groups) : null;
   const fetchedAt = typeof cached?.fetchedAt === "number" ? cached.fetchedAt : null;
   return { groups, fetchedAt, error: cached?.error ?? null };
 }
@@ -693,41 +729,35 @@ export default class Pane extends View {
       if (window()?.visible === false) return;
       const p = this.me();
       if (p?.terminal) this.detectScripts(cx, p, true);
-      if (isGeminiPane(p)) {
-        const { fetchedAt } = readUsageCache();
-        if (!fetchedAt || Date.now() - fetchedAt >= USAGE_TTL) this.refreshUsage(cx);
-        else cx.notify();
-      }
+      const kind = usageKind(p);
+      if (kind) this.refreshUsageIfStale(cx, kind);
     });
   }
 
-  refreshUsage(cx, force = false) {
-    const started = shared(USAGE_FETCH_KEY);
+  refreshUsageIfStale(cx, kind) {
+    const { fetchedAt } = readUsageCache(kind);
+    if (!fetchedAt || Date.now() - fetchedAt >= USAGE_PROVIDERS[kind].ttl) this.refreshUsage(cx, kind);
+    else cx.notify();
+  }
+
+  refreshUsage(cx, kind, force = false) {
+    const { cacheKey, fetchKey } = USAGE_PROVIDERS[kind];
+    const started = shared(fetchKey);
     if (!force && typeof started === "number" && Date.now() - started < 15000) return;
-    setShared(USAGE_FETCH_KEY, Date.now());
+    setShared(fetchKey, Date.now());
     cx.notify();
     cx.spawn(async (cx) => {
-      const prev = readUsageCache();
+      const prev = readUsageCache(kind);
       let next = prev;
       try {
-        const r = await exec("agy", ["usage", "--json"], { cwd: "/tmp" });
-        if (r.code !== 0) {
-          next = { ...prev, error: r.stderr?.trim() || r.stdout?.trim() || `agy exited with code ${r.code}` };
-        } else {
-          const parsed = JSON.parse(r.stdout);
-          const raw = parsed?.command?.data?.groups;
-          if (parsed?.status !== "SUCCESS" || !Array.isArray(raw)) {
-            next = { ...prev, error: "Unexpected usage output" };
-          } else {
-            next = { groups: geminiGroups(raw), fetchedAt: Date.now(), error: null };
-            try { localStorage.setItem(USAGE_CACHE_KEY, JSON.stringify(next)); } catch {}
-          }
-        }
+        const loaded = await (kind === "claude" ? loadClaudeUsage() : loadGeminiUsage());
+        next = { ...loaded, error: null };
+        try { localStorage.setItem(cacheKey, JSON.stringify(next)); } catch {}
       } catch (e) {
         next = { ...prev, error: e?.message ? String(e.message) : "Failed to load usage" };
       }
-      setShared(USAGE_CACHE_KEY, next);
-      setShared(USAGE_FETCH_KEY, null);
+      setShared(cacheKey, next);
+      setShared(fetchKey, null);
       cx.notify();
     });
   }
@@ -797,12 +827,13 @@ export default class Pane extends View {
       );
   }
 
-  renderUsageControl(t, pane, cx) {
-    const usage = readUsageCache();
-    const loading = Boolean(shared(USAGE_FETCH_KEY));
+  renderUsageControl(t, pane, cx, kind) {
+    const { name, icon } = USAGE_PROVIDERS[kind];
+    const usage = readUsageCache(kind);
+    const loading = Boolean(shared(USAGE_PROVIDERS[kind].fetchKey));
     if (!checking() && !this.usageStarted) {
       this.usageStarted = true;
-      if (!usage.fetchedAt || Date.now() - usage.fetchedAt >= USAGE_TTL) this.refreshUsage(cx);
+      this.refreshUsageIfStale(cx, kind);
     }
     const buckets = usage.groups?.[0]?.buckets ?? [];
     const fiveH = buckets.find((b) => b?.window === "5h") ?? buckets[0];
@@ -826,8 +857,8 @@ export default class Pane extends View {
       .bg(t.background)
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
-      .tooltip("Gemini usage")
-      .child(svg("assets/antigravity.svg").size(12).flex_none().text_color(t.muted))
+      .tooltip(`${name} usage`)
+      .child(svg(icon).size(12).flex_none().text_color(t.muted))
       .child(
         pct !== null
           ? div().text_size(11).font_semibold().text_color(pctColor).child(`${pct}%`)
@@ -860,8 +891,8 @@ export default class Pane extends View {
               .items_center()
               .gap(7)
               .min_w(0)
-              .child(svg("assets/antigravity.svg").size(13).flex_none().text_color(t.muted))
-              .child(div().text_size(13).font_semibold().text_color(t.foreground).child("Gemini"))
+              .child(svg(icon).size(13).flex_none().text_color(t.muted))
+              .child(div().text_size(13).font_semibold().text_color(t.foreground).child(name))
               .when(Boolean(ago), el => el.child(div().text_size(11).text_color(t.dim).child(ago))),
           )
           .child(
@@ -877,7 +908,7 @@ export default class Pane extends View {
               .hover((s) => s.bg(t.hover))
               .tooltip("Refresh")
               .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .on_click((_e, cx) => { cx.stop_propagation(); this.refreshUsage(cx, true); })
+              .on_click((_e, cx) => { cx.stop_propagation(); this.refreshUsage(cx, kind, true); })
               .child(
                 loading
                   ? svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)
@@ -892,10 +923,7 @@ export default class Pane extends View {
       .open(this.usageOpen)
       .on_open_change((open, cx) => {
         this.usageOpen = open;
-        if (open) {
-          const { fetchedAt } = readUsageCache();
-          if (!fetchedAt || Date.now() - fetchedAt >= USAGE_TTL) this.refreshUsage(cx);
-        }
+        if (open) this.refreshUsageIfStale(cx, kind);
         cx.notify();
       })
       .trigger(pill)
@@ -1057,7 +1085,7 @@ export default class Pane extends View {
       ))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
-      .when(Boolean(p.terminal && isGeminiPane(p)), (el) => el.child(this.renderUsageControl(t, pane, cx)))
+      .when(Boolean(p.terminal && usageKind(p)), (el) => el.child(this.renderUsageControl(t, pane, cx, usageKind(p))))
       .child(this.pillGroup(t, `ph-win-${pane}`, paneItems));
   }
 }
