@@ -737,12 +737,19 @@ export default class Pane extends View {
       if (p?.terminal) this.detectScripts(cx, p, true);
       const kind = usageKind(p);
       if (kind) this.refreshUsageIfStale(cx, kind);
+      else if (this.usageStarted) this.stopUsage();
     });
   }
 
-  startUsage(cx, kind) {
+  stopUsage() {
+    this.usageStarted = null;
     this.usageLoop = null;
     this.usageWatch?.cancel();
+  }
+
+  startUsage(cx, kind) {
+    this.stopUsage();
+    this.usageStarted = kind;
     if (!USAGE_PROVIDERS[kind].watchDir) return this.refreshUsageIfStale(cx, kind);
     const loop = (this.usageLoop = {});
     const dir = USAGE_PROVIDERS[kind].watchDir();
@@ -780,10 +787,7 @@ export default class Pane extends View {
 
   refreshUsage(cx, kind, force = false) {
     const { cacheKey, fetchKey, load } = USAGE_PROVIDERS[kind];
-    if (!cacheKey) {
-      cx.spawn(async (cx) => { await this.loadWatchedUsage(kind); cx.notify(); });
-      return;
-    }
+    if (!cacheKey) return this.startUsage(cx, kind);
     const started = shared(fetchKey);
     if (!force && typeof started === "number" && Date.now() - started < 15000) return;
     setShared(fetchKey, Date.now());
@@ -872,10 +876,7 @@ export default class Pane extends View {
     const state = cacheKey ? readUsageCache(cacheKey) : this.watchedUsage;
     const usage = { groups: groups(state), fetchedAt: typeof state?.fetchedAt === "number" ? state.fetchedAt : null, error: state?.error ?? null };
     const loading = fetchKey ? Boolean(shared(fetchKey)) : !state;
-    if (!checking() && this.usageStarted !== kind) {
-      this.usageStarted = kind;
-      this.startUsage(cx, kind);
-    }
+    if (!checking() && this.usageStarted !== kind) this.startUsage(cx, kind);
     const buckets = usage.groups?.[0]?.buckets ?? [];
     const fiveH = buckets.find((b) => b?.window === "5h") ?? buckets[0];
     const hasPct = fiveH && Number.isFinite(Number(fiveH.remaining_fraction));
