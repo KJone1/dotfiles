@@ -137,12 +137,6 @@ function icon(p, size, color) {
   return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
 }
 
-function folder(cwd) {
-  if (!cwd) return "";
-  const h = home();
-  return cwd === h ? "~" : cwd.startsWith(h + "/") ? "~" + cwd.slice(h.length) : cwd;
-}
-
 const SCRIPT_MOD = "my-pane";
 const SCRIPT_STATE = "run-scripts";
 const SCRIPT_UP = 8;
@@ -1110,7 +1104,7 @@ export default class Pane extends View {
         })
         .child(name))
       .when(Boolean(sub), (el) => el.child(div().flex_none().truncate().max_w(160).text_color(t.dim).child(`\u00b7 ${sub}`)))
-      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(folder(p.cwd)))
+      .child(div().flex_1())
       .when(Boolean(p.terminal && this.scriptProject), (el) =>
         el.child(scriptControl(t, this.scriptProject, { pane, tab: p.tab, space: space?.id ?? null }, {
           open: this.scriptOpen,
@@ -1119,12 +1113,7 @@ export default class Pane extends View {
       )
       .when(Boolean(p.terminal), (el) => el.child(
         this.pillGroup(t, `ph-tools-${pane}`, [
-          this.pillSeg(t, `ph-ft-${pane}`, "assets/folder.svg", "Files", () => {
-            run("pane.focus", { pane });
-            openOverlay({ mod: "filetree", kind: "dialog", width: 0.55, height: 0.8 });
-          }, { color: t.muted, px: 7 }),
-          "|",
-          this.pillSeg(t, `ph-md-${pane}`, "assets/git-compare-thin.svg", "Git Diff", () => {
+          this.pillSeg(t, `ph-md-${pane}`, "assets/folder-git-2.svg", "Git Diff", () => {
             run("pane.focus", { pane });
             run("mod.open", { name: "floating-diff" });
           }, { color: t.muted, px: 7 }),

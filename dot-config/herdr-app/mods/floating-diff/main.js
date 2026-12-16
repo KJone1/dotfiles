@@ -2810,7 +2810,7 @@ export default class MyDiff extends View {
     const topBar = h_flex().id("mdf-header").h(38).flex_none().px(12).gap(8).items_center().bg(t.surface).border_b(1).border_color(t.border).text_size(13).text_color(t.foreground)
       .when(floating, (e) => e.rounded_t(11))
       .child(iconBtn("mdf-tree", `assets/panel-left-${collapsed ? "open" : "close"}.svg`, collapsed ? "Show files" : "Hide files", (cx) => this.toggleTree(cx)))
-      .child(svg("assets/git-compare-thin.svg").size(15).flex_none().text_color(t.muted))
+      .child(svg("assets/folder-git-2.svg").size(15).flex_none().text_color(t.muted))
       .child(div().font_semibold().flex_none().child("Git Diff"))
       .when(Boolean(repoName), (e) => e.child(div().truncate().child(repoName)))
       .when(Boolean(this.branch), (e) => e.child(branchPill).child(pullBtn).child(pushBtn))
