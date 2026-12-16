@@ -1,4 +1,4 @@
 interface:
   display_name: "HTML Artifact"
-  short_description: "Generate an interactive HTML file for the user to read"
-  default_prompt: "Use $html to render this as an interactive HTML artifact"
+  short_description: "Generate a visual HTML file for the user to read"
+  default_prompt: "Use $html to render this as a visual HTML artifact"
