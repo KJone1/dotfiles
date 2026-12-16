@@ -6,11 +6,19 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Popover } from "gpui-base";
-import { panes, props, run, theme, home, layout, spaces, openOverlay, closeOverlay, shared, setShared, checking, window, readTextFile, exec, notify } from "herdr";
+import { panes, props, run, theme, home, layout, spaces, openOverlay, closeOverlay, shared, setShared, checking, window, readTextFile, exec, notify, watchFolder } from "herdr";
 
 const USAGE_PROVIDERS = {
-  gemini: { name: "Gemini", icon: "assets/antigravity.svg", cacheKey: "my-usage.cache", fetchKey: "my-usage.fetching", ttl: 120000 },
-  claude: { name: "Claude", icon: "assets/claude-code.svg", cacheKey: "my-usage.claude.cache", fetchKey: "my-usage.claude.fetching", ttl: 0 },
+  gemini: {
+    name: "Gemini", icon: "assets/antigravity.svg", cacheKey: "my-usage.cache", fetchKey: "my-usage.fetching", ttl: 120000,
+    load: loadGeminiUsage,
+    groups: (s) => (Array.isArray(s?.groups) ? geminiGroups(s.groups) : null),
+  },
+  claude: {
+    name: "Claude", icon: "assets/claude-code.svg", watchDir: () => `${home()}/.claude/usage`,
+    load: loadClaudeUsage,
+    groups: (s) => (s?.data ? claudeGroups(s.data) : null),
+  },
 };
 
 function usageKind(p) {
@@ -89,22 +97,23 @@ async function loadGeminiUsage() {
 }
 
 async function loadClaudeUsage() {
-  const text = await readTextFile(`${home()}/.claude/usage-cache.json`).catch(() => null);
+  const text = await readTextFile(`${USAGE_PROVIDERS.claude.watchDir()}/claude.json`);
   if (text === null) throw new Error("No usage yet: send a message in a Claude session");
   const data = JSON.parse(text);
-  return { groups: claudeGroups(data), fetchedAt: Number(data?.fetchedAt) || null };
+  return { data, fetchedAt: Number(data?.fetchedAt) || null };
 }
 
-function readUsageCache(kind) {
-  const { cacheKey } = USAGE_PROVIDERS[kind];
+function usageError(e) {
+  return e?.message ? String(e.message) : "Failed to load usage";
+}
+
+function readUsageCache(cacheKey) {
   let cached = shared(cacheKey);
   if (!cached) {
     try { cached = JSON.parse(localStorage.getItem(cacheKey) ?? "null"); } catch { cached = null; }
     if (cached) setShared(cacheKey, cached);
   }
-  const groups = Array.isArray(cached?.groups) ? (kind === "gemini" ? geminiGroups(cached.groups) : cached.groups) : null;
-  const fetchedAt = typeof cached?.fetchedAt === "number" ? cached.fetchedAt : null;
-  return { groups, fetchedAt, error: cached?.error ?? null };
+  return cached;
 }
 
 // Match the first visible tab frame, including the active child of a stack.
@@ -723,7 +732,10 @@ export default class Pane extends View {
     this.scriptPending = false;
     this.scriptOpen = false;
     this.usageOpen = false;
-    this.usageStarted = false;
+    this.usageStarted = null;
+    this.usageLoop = null;
+    this.usageWatch = null;
+    this.watchedUsage = null;
     if (checking() || props()?.scriptPopup) return;
     cx.timer.every(15000, (cx) => {
       if (window()?.visible === false) return;
@@ -734,27 +746,61 @@ export default class Pane extends View {
     });
   }
 
+  startUsage(cx, kind) {
+    this.usageLoop = null;
+    this.usageWatch?.cancel();
+    if (!USAGE_PROVIDERS[kind].watchDir) return this.refreshUsageIfStale(cx, kind);
+    const loop = (this.usageLoop = {});
+    const dir = USAGE_PROVIDERS[kind].watchDir();
+    cx.spawn(async (cx) => {
+      await exec("mkdir", ["-p", dir]);
+      while (this.usageLoop === loop) {
+        this.usageWatch = watchFolder(dir);
+        const failed = this.usageWatch.then(() => null, (e) => e);
+        await this.loadWatchedUsage(kind);
+        cx.notify();
+        const err = await failed;
+        if (err) {
+          this.watchedUsage = { ...this.watchedUsage, error: usageError(err) };
+          cx.notify();
+          return;
+        }
+      }
+    });
+  }
+
+  async loadWatchedUsage(kind) {
+    try {
+      this.watchedUsage = { ...(await USAGE_PROVIDERS[kind].load()), error: null };
+    } catch (e) {
+      this.watchedUsage = { ...this.watchedUsage, error: usageError(e) };
+    }
+  }
+
   refreshUsageIfStale(cx, kind) {
-    const { fetchedAt } = readUsageCache(kind);
-    if (!fetchedAt || Date.now() - fetchedAt >= USAGE_PROVIDERS[kind].ttl) this.refreshUsage(cx, kind);
+    const { cacheKey, ttl } = USAGE_PROVIDERS[kind];
+    const fetchedAt = cacheKey ? readUsageCache(cacheKey)?.fetchedAt : null;
+    if (ttl && (typeof fetchedAt !== "number" || Date.now() - fetchedAt >= ttl)) this.refreshUsage(cx, kind);
     else cx.notify();
   }
 
   refreshUsage(cx, kind, force = false) {
-    const { cacheKey, fetchKey } = USAGE_PROVIDERS[kind];
+    const { cacheKey, fetchKey, load } = USAGE_PROVIDERS[kind];
+    if (!cacheKey) {
+      cx.spawn(async (cx) => { await this.loadWatchedUsage(kind); cx.notify(); });
+      return;
+    }
     const started = shared(fetchKey);
     if (!force && typeof started === "number" && Date.now() - started < 15000) return;
     setShared(fetchKey, Date.now());
     cx.notify();
     cx.spawn(async (cx) => {
-      const prev = readUsageCache(kind);
-      let next = prev;
+      let next;
       try {
-        const loaded = await (kind === "claude" ? loadClaudeUsage() : loadGeminiUsage());
-        next = { ...loaded, error: null };
+        next = { ...(await load()), error: null };
         try { localStorage.setItem(cacheKey, JSON.stringify(next)); } catch {}
       } catch (e) {
-        next = { ...prev, error: e?.message ? String(e.message) : "Failed to load usage" };
+        next = { ...readUsageCache(cacheKey), error: usageError(e) };
       }
       setShared(cacheKey, next);
       setShared(fetchKey, null);
@@ -828,12 +874,13 @@ export default class Pane extends View {
   }
 
   renderUsageControl(t, pane, cx, kind) {
-    const { name, icon } = USAGE_PROVIDERS[kind];
-    const usage = readUsageCache(kind);
-    const loading = Boolean(shared(USAGE_PROVIDERS[kind].fetchKey));
-    if (!checking() && !this.usageStarted) {
-      this.usageStarted = true;
-      this.refreshUsageIfStale(cx, kind);
+    const { name, icon, cacheKey, fetchKey, groups } = USAGE_PROVIDERS[kind];
+    const state = cacheKey ? readUsageCache(cacheKey) : this.watchedUsage;
+    const usage = { groups: groups(state), fetchedAt: typeof state?.fetchedAt === "number" ? state.fetchedAt : null, error: state?.error ?? null };
+    const loading = fetchKey ? Boolean(shared(fetchKey)) : !state;
+    if (!checking() && this.usageStarted !== kind) {
+      this.usageStarted = kind;
+      this.startUsage(cx, kind);
     }
     const buckets = usage.groups?.[0]?.buckets ?? [];
     const fiveH = buckets.find((b) => b?.window === "5h") ?? buckets[0];
