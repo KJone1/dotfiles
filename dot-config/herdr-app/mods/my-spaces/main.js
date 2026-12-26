@@ -487,7 +487,7 @@ export default class Spaces extends View {
 
   menu(w) {
     // A popup is as tall as its items; height is only the most.
-    openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 200, height: 130, props: { tab: "space", target: { id: w.id, color: spaceColor(w.id) } } });
+    openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 200, height: 160, props: { tab: "space", target: { id: w.id, color: spaceColor(w.id) } } });
   }
 
   orderingDue(now) {
@@ -1008,7 +1008,7 @@ export default class Spaces extends View {
         .gap(9)
         .when(remote && !online, (el) => el.tooltip(`${p.machine} · offline`))
         .hover(s => s.bg(t.hover))
-        .on_mouse_down("right", () => openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 200, height: 90, props: { tab: "closed-project", target: { folder: p.folder, machine: p.machine, name: p.name } } }))
+        .on_mouse_down("right", () => openOverlay({ mod: "my-menu", kind: "popup", frame: "none", width: 200, height: 120, props: { tab: "closed-project", target: { folder: p.folder, machine: p.machine, name: p.name } } }))
         .child(projectIcon(t.dim, false, remote, online, t))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(p.name))
         .when(remote, (el) => el.child(div().flex_none().max_w(84).truncate().text_size(11.5).text_color(t.dim).child(p.machine)))

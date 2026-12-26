@@ -4,7 +4,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, hc, knownAgents, shared, setShared } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, hc, knownAgents, shared, setShared, exec, notify } from "herdr";
 
 const KNOWN = "new-menu.agents";
 
@@ -12,6 +12,13 @@ const KNOWN = "new-menu.agents";
 function place(s) {
   const tabs = new Set((s.tabs ?? []).map((c) => c.id));
   return panes().find((p) => tabs.has(p.tab) && p.cwd)?.cwd || s.folder;
+}
+
+function openInZed(folder) {
+  const fail = (body) => notify({ title: "Could not open folder in Zed", body, level: "error", timeout: 3000 });
+  exec("zed", [folder])
+    .then((r) => { if (r.code !== 0) fail(r.stderr.trim() || folder); })
+    .catch((e) => fail(String(e?.message ?? e)));
 }
 
 function items(p, agents = [], machines = []) {
@@ -68,6 +75,7 @@ function items(p, agents = [], machines = []) {
     }
     case "closed-project":
       return [
+        ...(tg.machine ? [] : [["Open in Zed", "project.zed", { folder: tg.folder }, "folder-open"]]),
         ["Rename project", "project.rename", { folder: tg.folder, machine: tg.machine ?? null, name: tg.name ?? "" }],
         ["Remove project", "project.remove", { folder: tg.folder, machine: tg.machine ?? null }],
       ];
@@ -87,8 +95,10 @@ function items(p, agents = [], machines = []) {
         ["Close tab", "tab.close", { id: tg.id, confirmed: true }],
       ];
     case "space": {
-      const local = spaces().find((s) => s.id === tg.id)?.machine == null;
+      const space = spaces().find((s) => s.id === tg.id);
+      const local = space?.machine == null;
       return [
+        ...(local && space?.folder ? [["Open in Zed", "project.zed", { folder: space.folder }, "folder-open"]] : []),
         ["Rename", "space.rename", { id: tg.id }],
         ["Change color", "project.color", { id: tg.id, color: tg.color ?? "" }],
         ...(local ? [["Show history", "history", { id: tg.id }]] : []),
@@ -119,6 +129,7 @@ function leadIcon(it, t) {
   }
   if (a?.icon) return a.tint ? svg(a.icon).size(16).flex_none().text_color(t.muted) : image(a.icon).size(16).flex_none();
   if (a === "folder") return svg("assets/folder.svg").size(16).flex_none().text_color(t.muted);
+  if (a === "folder-open") return svg("assets/folder-open.svg").size(16).flex_none().text_color(t.muted);
   if (a === "server") return svg("mods/workspace-chrome/server.svg").size(16).flex_none().text_color(t.muted);
   return svg(a === "shell" ? "icons/shell.svg" : menuIcon(it[1])).size(16).flex_none().text_color(t.muted);
 }
@@ -173,6 +184,10 @@ export default class Menu extends View {
     const it = items(props(), this.agents, this.machines)[i];
     if (!it) return;
     if (it[1] === "history") return this.history(it[2].id);
+    if (it[1] === "project.zed") {
+      closeOverlay(props()?.overlay);
+      return openInZed(it[2].folder);
+    }
     if (it[1] === "project.add-local") {
       closeOverlay(props()?.overlay);
       return run("my-spaces.add");
